@@ -1,132 +1,115 @@
-# Whole Foods vs. Trader Joes Grocery Price Comparison Tool
+# PricePal
 
-## Overview
-A TUI Python-based price comparison utility designed to analyze and compare product prices across different grocery stores, with a focus on Trader Joe's and Whole Foods Market datasets.
+Compare Trader Joe's and Whole Foods grocery prices without leaving your terminal.
 
-## Features
-- Robust price extraction from CSV sources
-- Intelligent product matching
-- Detailed price comparison reporting
-- Flexible input handling for multiple grocery store formats
+![PricePal comparing a basket of groceries](docs/screenshot.png)
 
-## Prerequisites
-- Python 3.7+
-- Required Libraries:
-  - `rich` (for enhanced console output)
-  - `thefuzz` (for product name matching)
+Search both stores at once, pick the matching products, and PricePal keeps a running total that
+shows which store is cheaper and what you'd pay buying each item wherever it costs less.
 
-## Installation
+## Install
 
-1. Clone the repository:
+You need Python 3.11 or newer. With [uv](https://docs.astral.sh/uv/):
+
 ```bash
-git clone https://github.com/lukeaslanian/grocery-price-comparison.git
-cd grocery-price-comparison
+uv tool install git+https://github.com/lukeaslanian/PricePal
+pricepal
 ```
 
-2. Install required dependencies:
+`pipx install git+https://github.com/lukeaslanian/PricePal` works too. Prices are included, so
+there is nothing else to download.
+
+## Use
+
+1. Type an item, such as `carrots`. Both stores update as you type.
+2. Press <kbd>Enter</kbd>, move to the Trader Joe's product you want, and press <kbd>Enter</kbd>.
+3. Do the same for Whole Foods, where the closest matches to your first choice are listed first.
+
+| Key | What it does |
+| --- | --- |
+| <kbd>Enter</kbd> | Choose the highlighted product |
+| <kbd>s</kbd> | Skip this store |
+| <kbd>Esc</kbd> | Start a new search |
+| <kbd>Ctrl</kbd>+<kbd>B</kbd> | Go to the basket |
+| <kbd>+</kbd> <kbd>-</kbd> <kbd>d</kbd> <kbd>u</kbd> | In the basket: more, fewer, remove, undo |
+| <kbd>F2</kbd> | Switch between regular and Prime member prices |
+| <kbd>F3</kbd> | Change Trader Joe's location (New York, Chicago, Los Angeles, Austin) |
+| <kbd>F4</kbd> | Export the basket to a CSV file in the current folder |
+| <kbd>Ctrl</kbd>+<kbd>Q</kbd> | Quit |
+
+Your basket is saved as you go and is there next time.
+
+For a quick lookup without opening the app:
+
 ```bash
-pip install rich thefuzz
+pricepal search olive oil
+pricepal --location 701 --prime search tortilla chips
 ```
 
-## Usage
+Run `pricepal --help` for every option.
 
-### Basic Price Comparison
+## About the prices
+
+| | Trader Joe's | Whole Foods |
+| --- | --- | --- |
+| Captured | December 7, 2024 | December 13, 2024 |
+| Products | about 2,245 per location | 1,859, all from the 365 store brand |
+| Where | New York, Chicago, Los Angeles and Austin | H Street, Washington, DC |
+| Source | [traderjoesprices.com](https://traderjoesprices.com) | Text copied from the store's product listing |
+
+Things to keep in mind:
+
+- **These are snapshots.** Check the store for today's price, or update the data as shown below.
+- **Package sizes can differ.** The Trader Joe's data doesn't include sizes. Whole Foods names
+  often do, and PricePal shows a price per ounce or item when it can.
+- **Some Whole Foods prices are per pound.** They're marked `/lb`. Set the quantity to the number
+  of pounds you want.
+- **Totals only count items chosen at both stores.** Otherwise a store would look cheaper just for
+  not carrying something.
+
+## Update the data
+
+**Trader Joe's.** Download the [full price history](https://data.traderjoesprices.com/dump.csv)
+and condense it:
+
 ```bash
-python price-comp.py [trader_joes_csv] [whole_foods_csv]
+pricepal import-tj dump.csv trader_joes.csv
 ```
 
-#### Example
+**Whole Foods.** Open the store's product listing in a browser, load as many products as you want,
+select all, and paste the text into a file:
+
 ```bash
-python price-comp.py dump.csv whole_foods_products.csv
+pricepal import-wf listing.txt whole_foods.csv
 ```
 
-### Sample Output
-```
-Enter item to compare (or 'done' to finish): carrots
+Then point PricePal at the new files:
 
-Trader Joe's Matches:
-             Trader Joe's matches for 'carrots'             
-╭────┬────────────────────────────────────┬───────┬────────╮
-│ #  │ Product                            │ Price │ SKU    │
-├────┼────────────────────────────────────┼───────┼────────┤
-│ 1  │ Cut and Peeled Carrots             │ $1.99 │ 070588 │
-│ 2  │ Organic Carrots of Many Colors     │ $2.99 │ 051475 │
-...
-╰────┴────────────────────────────────────┴───────┴────────╯
-Select Trader Joe's product (1-10, or 's' to skip): 2
-
-Whole Foods Matches:
-                  Whole Foods matches for 'carrots'                  
-╭───┬─────────────────────────────────────────────┬───────┬─────────╮
-│ # │ Product                                     │ Price │ SKU     │
-├───┼─────────────────────────────────────────────┼───────┼─────────┤
-│ 1 │ Organic Carrots (5 Pound)                   │ $4.99 │ WF00016 │
-│ 2 │ Organic Petite Baby Carrots                 │ $2.79 │ WF00903 │
-│ 3 │ Organic Peeled Baby Rainbow Carrots         │ $2.49 │ WF00668 │
-...
-╰───┴─────────────────────────────────────────────┴───────┴─────────╯
-Select Whole Foods product (1-5, or 's' to skip): 3
-
-                                                                       Price Comparison Results                                                                        
-┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┯━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┯━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┯━━━━━━━━━━━━┓
-┃ Item                           │                           Trader Joe's │                                                                  Whole Foods │    Savings ┃
-┠────────────────────────────────┼────────────────────────────────────────┼──────────────────────────────────────────────────────────────────────────────┼────────────┨
-┃ Organic Carrots of Many Colors │ Organic Carrots of Many Colors - $2.99 │                                  Organic Peeled Baby Rainbow Carrots - $2.49 │ $0.50 (WF) ┃
-...
-┠────────────────────────────────┼────────────────────────────────────────┼──────────────────────────────────────────────────────────────────────────────┼────────────┨
-┃ TOTAL                          │                                 $26.64 │                                                                       $35.44 │ $8.80 (TJ) ┃
-┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┷━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┷━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┷━━━━━━━━━━━━┛
-                                                                                                                                                                       
-                                                                                                                                                                       
-                                                                                                                                                                       
-╭─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│                                                                  Trader Joe's is cheaper by $8.80                                                                   │
-╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-```
-
-### Detailed Usage Notes
-- Enter product names to compare
-- Select specific items from matched results
-- Use 's' to skip if no matching item found
-- Type 'done' to finish comparison
-
-### Input File Requirements
-- **Trader Joe's CSV**: Structured CSV with product details
-- **Whole Foods CSV**: Processed CSV from included sanitization script
-
-## Data Preparation
-
-### Whole Foods Data Sanitization
-1. Place raw Whole Foods product list in `wf-input.txt`
-2. Run sanitization script:
 ```bash
-python sanitize.py
+pricepal --tj trader_joes.csv --wf whole_foods.csv
 ```
-3. Generated file: `whole_foods_products.csv`
 
-## Workflow
-1. Prepare input CSVs
-2. Run price comparison script
-3. Review detailed price comparison output in console
+To change the bundled prices instead, write to `src/pricepal/data/`.
 
-## Advanced Features
-- Fuzzy product name matching
-- Detailed price variance reporting
-- Store-specific price analysis
+## Develop
 
-## Contributing
-1. Fork the repository
-2. Create a feature branch
-3. Commit your changes
-4. Push to the branch
-5. Create a Pull Request
+```bash
+git clone https://github.com/lukeaslanian/PricePal
+cd PricePal
+uv run pricepal
+uv run pytest
+uv run ruff check . && uv run ruff format .
+```
+
+| Path | Contents |
+| --- | --- |
+| `src/pricepal/app.py` | The terminal app |
+| `src/pricepal/search.py` | Matching and ranking |
+| `src/pricepal/basket.py` | Totals, saving and exporting |
+| `src/pricepal/catalog.py` | Loading price catalogs |
+| `src/pricepal/importers.py` | Building catalogs from raw sources |
+| `data/raw/` | The original Whole Foods listing text |
 
 ## License
-MIT License
 
-## Disclaimer
-Prices and product availability may vary. Always verify current pricing at the store.
-
-## Support
-For issues or feature requests, please file a GitHub issue.
-```
+[MIT](LICENSE). PricePal isn't affiliated with Trader Joe's, Whole Foods Market or Amazon.
