@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import defaultdict
 from dataclasses import dataclass
+from itertools import pairwise
 
 from rapidfuzz import fuzz
 
@@ -60,10 +62,15 @@ _PLAIN = {
 
 _PARENTHESES = re.compile(r"\([^)]*\)")
 _SIZE = re.compile(
-    r"\b\d+(?:\.\d+)?\s*(?:fl\.? oz|oz|ounces?|pounds?|lbs?|gallons?|count|ct|pack|each)\b"
+    r"\b\d+(?:\.\d+)?\s*-?(?:fl\.? ?oz|fz|oz|ounces?|pounds?|lbs?|gallons?|gl|gal"
+    r"|quarts?|qt|pints?|pt|ml|liters?|lt|l|grams?|gr|g|count|ct|packs?|pk|each|ea)\b"
 )
 _SEGMENTS = re.compile(r",|:|\s[-–]\s|/")
 _QUALIFIER = re.compile(r"\b(?:with|in|for|from)\b")
+
+# Trader Joe's sells mostly its own brand, so Whole Foods' own brands are the closest comparison.
+_HOUSE_BRANDS = ("365", "whole foods")
+_HOUSE_BRAND_BONUS = 0.05
 
 _MIN_COVERAGE = 0.6
 _MIN_TYPO_RATIO = 80
@@ -94,10 +101,14 @@ def tokenize(text: str) -> list[str]:
 @dataclass(frozen=True)
 class _Entry:
     product: Product
-    tokens: tuple[str, ...]
+    tokens: frozenset[str]
+    # Adjacent words run together, so "almondmilk" finds "Almond Milk".
+    joined: frozenset[str]
+    brand: frozenset[str]
     text: str
     head: str
     other_heads: frozenset[str]
+    bonus: float
 
 
 def _index(product: Product) -> _Entry:
@@ -107,13 +118,16 @@ def _index(product: Product) -> _Entry:
         words = tokenize(_QUALIFIER.split(segment, maxsplit=1)[0])
         if words:
             heads.append(words[-1])
-    tokens = tuple(tokenize(cleaned)) or tuple(tokenize(product.name))
+    tokens = tokenize(cleaned) or tokenize(product.name)
     return _Entry(
         product=product,
-        tokens=tokens,
+        tokens=frozenset(tokens),
+        joined=frozenset(a + b for a, b in pairwise(tokens)),
+        brand=frozenset(tokenize(product.brand)),
         text=" ".join(sorted(set(tokens))),
         head=heads[0] if heads else "",
         other_heads=frozenset(heads[1:]),
+        bonus=_HOUSE_BRAND_BONUS if product.brand.lower().startswith(_HOUSE_BRANDS) else 0.0,
     )
 
 
@@ -128,26 +142,23 @@ def _word_score(query: str, word: str) -> float:
     return 0.0
 
 
-def _score(query: list[str], entry: _Entry) -> float:
-    joined_name = {a + b for a, b in zip(entry.tokens, entry.tokens[1:], strict=False)}
-    # "almond milk" should find "Almondmilk", and the reverse.
-    compounds = {
-        word
-        for a, b in zip(query, query[1:], strict=False)
-        if a + b in entry.tokens
-        for word in (a, b)
-    }
+def _score(query: list[str], similar: dict[str, dict[str, float]], entry: _Entry) -> float:
+    """Score one product. ``similar`` maps each query word to the words that match it."""
+    # "almond milk" should find "Almondmilk".
+    compounds = {word for a, b in pairwise(query) if a + b in entry.tokens for word in (a, b)}
 
     earned = possible = position = 0.0
     matched: set[str] = set()
     for word in query:
         weight = _OPTIONAL.get(word, 1.0)
         possible += weight
-        if word in compounds or word in joined_name:
+        if word in compounds or word in entry.joined:
             earned += weight
             continue
-        score, best = max((_word_score(word, token), token) for token in entry.tokens)
+        scores = similar[word]
+        score, best = max((scores.get(token, 0.0), token) for token in entry.tokens)
         if not score:
+            earned += weight * max((scores.get(token, 0.0) for token in entry.brand), default=0.0)
             continue
         earned += weight * score
         matched.add(best)
@@ -160,14 +171,20 @@ def _score(query: list[str], entry: _Entry) -> float:
     coverage = earned / possible
     if coverage < _MIN_COVERAGE:
         return 0.0
-    extra_words = set(entry.tokens) - matched
-    clutter = sum(0.005 if word in _PLAIN else 0.03 for word in extra_words)
-    return coverage + position - min(clutter, 0.2)
+    clutter = sum(0.005 if word in _PLAIN else 0.03 for word in entry.tokens - matched)
+    return coverage + position + entry.bonus - min(clutter, 0.2)
 
 
 class SearchIndex:
     def __init__(self, products: list[Product]) -> None:
         self._entries = [entry for entry in map(_index, products) if entry.tokens]
+        self._containing: dict[str, list[int]] = defaultdict(list)
+        for number, entry in enumerate(self._entries):
+            for word in entry.tokens | entry.joined | entry.brand:
+                self._containing[word].append(number)
+        self._vocabulary = {
+            word for entry in self._entries for word in (*entry.tokens, *entry.brand)
+        }
 
     def search(self, query: str, like: Product | None = None, limit: int = 50) -> list[Product]:
         """Return the best matches for ``query``, best first.
@@ -180,9 +197,21 @@ class SearchIndex:
             return []
         reference = _index(like) if like else None
 
+        similar = {
+            word: {
+                known: score for known in self._vocabulary if (score := _word_score(word, known))
+            }
+            for word in words
+        }
+        # Only products containing some matching word can score, which skips most of the catalog.
+        found = {*words, *(a + b for a, b in pairwise(words))}
+        found.update(known for scores in similar.values() for known in scores)
+        candidates = {number for word in found for number in self._containing.get(word, ())}
+
         ranked = []
-        for entry in self._entries:
-            score = _score(words, entry)
+        for number in candidates:
+            entry = self._entries[number]
+            score = _score(words, similar, entry)
             if not score:
                 continue
             if reference:

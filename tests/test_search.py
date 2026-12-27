@@ -42,7 +42,7 @@ def test_every_important_word_must_match():
 
 @pytest.mark.parametrize("query", ["", "   ", "!!", "the", "zzzzqqq"])
 def test_queries_with_nothing_to_find(query, tj):
-    assert SearchIndex(tj).search(query) == []
+    assert SearchIndex(tj.products).search(query) == []
 
 
 def test_like_brings_the_counterpart_to_the_top():
@@ -57,4 +57,16 @@ def test_like_brings_the_counterpart_to_the_top():
 
 
 def test_limit(tj):
-    assert len(SearchIndex(tj).search("cheese", limit=3)) == 3
+    assert len(SearchIndex(tj.products).search("cheese", limit=3)) == 3
+
+
+def test_brands_can_be_searched_and_the_house_brand_comes_first():
+    index = SearchIndex(
+        [
+            Product(WF, "Cola", 100, brand="Zevia"),
+            Product(WF, "Creamy Peanut Butter", 100, brand="Jif"),
+            Product(WF, "Creamy Peanut Butter", 200, brand="365 by Whole Foods Market"),
+        ]
+    )
+    assert [p.brand for p in index.search("zevia cola")] == ["Zevia"]
+    assert index.search("peanut butter")[0].brand.startswith("365")

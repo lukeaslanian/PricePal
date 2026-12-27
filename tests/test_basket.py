@@ -27,7 +27,12 @@ def test_money_is_exact():
         ("Milk, 1 gallon", (128, "fl oz")),
         ("Almondmilk (64 Fl Oz)", (64, "fl oz")),
         ("Eggs 18 Count", (18, "ct")),
+        ("12 Doz", (144, "ct")),
+        ("Broth, 32 FZ", (32, "fl oz")),
+        ("Carrots 5lb Bag", (80, "oz")),
         ("Lemons", None),
+        ("Soda, 4PK, 12 fl oz", None),
+        ("Bars 4 Count, 5 OZ", None),
         ("Nothing, 0 oz", None),
     ],
 )
@@ -64,9 +69,18 @@ def test_lines_must_make_sense():
 
 
 def test_reprice():
-    basket = Basket([Line("a", tj(300, "1"), None), Line("b", tj(300, "2"), None)])
-    assert basket.reprice_tj([tj(350, "1")]) == 1
+    basket = Basket([Line("a", tj(300, "1"), wf(500, sku="x")), Line("b", tj(300, "2"), None)])
+    assert basket.reprice([tj(350, "1")]) == 1
+    assert basket.reprice([wf(450, sku="x")]) == 0
     assert [line.tj.cents for line in basket.lines] == [350, 300]
+    assert basket.lines[0].wf.cents == 450
+
+
+def test_unit_prices():
+    assert Product(TJ, "Nuts", 499, size="16 Oz").unit_price_text() == "31.2¢/oz"
+    assert Product(WF, "Nuts, 8 oz", 400, prime_cents=200).unit_price_text(prime=True) == "25.0¢/oz"
+    assert Product(WF, "Beef", 800, per_lb=True).unit_price_text() == "50.0¢/oz"
+    assert Product(TJ, "Mango", 100, size="1 Each").unit_price_text() == ""
 
 
 def test_save_and_load(tmp_path):

@@ -1,13 +1,23 @@
 import pytest
 
-from pricepal.catalog import load_trader_joes, load_whole_foods
+from pricepal import catalog
+from pricepal.catalog import load_catalog
+from pricepal.models import TJ, WF
 
 
-@pytest.fixture(scope="session")
-def tj():
-    return load_trader_joes()[0]
+@pytest.fixture(autouse=True)
+def user_data(tmp_path, monkeypatch):
+    """Keep tests away from prices the developer has downloaded."""
+    folder = tmp_path / "user-data"
+    monkeypatch.setattr(catalog, "USER_DATA", folder)
+    return folder
 
 
-@pytest.fixture(scope="session")
-def wf():
-    return load_whole_foods()[0]
+@pytest.fixture
+def tj(user_data):
+    return load_catalog(TJ)
+
+
+@pytest.fixture
+def wf(user_data):
+    return load_catalog(WF)

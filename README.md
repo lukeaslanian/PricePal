@@ -33,7 +33,6 @@ there is nothing else to download.
 | <kbd>Ctrl</kbd>+<kbd>B</kbd> | Go to the basket |
 | <kbd>+</kbd> <kbd>-</kbd> <kbd>d</kbd> <kbd>u</kbd> | In the basket: more, fewer, remove, undo |
 | <kbd>F2</kbd> | Switch between regular and Prime member prices |
-| <kbd>F3</kbd> | Change Trader Joe's location (New York, Chicago, Los Angeles, Austin) |
 | <kbd>F4</kbd> | Export the basket to a CSV file in the current folder |
 | <kbd>Ctrl</kbd>+<kbd>Q</kbd> | Quit |
 
@@ -43,53 +42,35 @@ For a quick lookup without opening the app:
 
 ```bash
 pricepal search olive oil
-pricepal --location 701 --prime search tortilla chips
+pricepal --prime search tortilla chips
 ```
 
 Run `pricepal --help` for every option.
 
-## About the prices
-
-| | Trader Joe's | Whole Foods |
-| --- | --- | --- |
-| Captured | December 7, 2024 | December 13, 2024 |
-| Products | about 2,245 per location | 1,859, all from the 365 store brand |
-| Where | New York, Chicago, Los Angeles and Austin | H Street, Washington, DC |
-| Source | [traderjoesprices.com](https://traderjoesprices.com) | Text copied from the store's product listing |
-
-Things to keep in mind:
-
-- **These are snapshots.** Check the store for today's price, or update the data as shown below.
-- **Package sizes can differ.** The Trader Joe's data doesn't include sizes. Whole Foods names
-  often do, and PricePal shows a price per ounce or item when it can.
-- **Some Whole Foods prices are per pound.** They're marked `/lb`. Set the quantity to the number
-  of pounds you want.
-- **Totals only count items chosen at both stores.** Otherwise a store would look cheaper just for
-  not carrying something.
-
-## Update the data
-
-**Trader Joe's.** Download the [full price history](https://data.traderjoesprices.com/dump.csv)
-and condense it:
+## Get today's prices
 
 ```bash
-pricepal import-tj dump.csv trader_joes.csv
+pricepal update
 ```
 
-**Whole Foods.** Open the store's product listing in a browser, load as many products as you want,
-select all, and paste the text into a file:
+PricePal comes with prices from December 27, 2026 for two stores in Washington, DC: Trader Joe's
+in Union Market and Whole Foods on H Street. To use your own stores:
 
 ```bash
-pricepal import-wf listing.txt whole_foods.csv
+pricepal stores denver              # find a Trader Joe's code
+pricepal update --tj-store 300 --wf-store hstreet
 ```
 
-Then point PricePal at the new files:
+The Whole Foods name is the last part of the store's page address, such as
+`wholefoodsmarket.com/stores/hstreet`. Later updates remember your stores.
 
-```bash
-pricepal --tj trader_joes.csv --wf whole_foods.csv
-```
-
-To change the bundled prices instead, write to `src/pricepal/data/`.
+- **Trader Joe's** prices come from [tjsprices-data](https://github.com/spencerrego/tjsprices-data),
+  which publishes every store daily.
+- **Whole Foods** prices come from the store's own website, including sale and Prime prices. This
+  part can take a couple of minutes.
+- **Totals only count items chosen at both stores**, and compare whole packages. Check the price
+  per unit when sizes differ.
+- **Prices marked `/lb` are per pound.** Set the quantity to the number of pounds you want.
 
 ## Develop
 
@@ -106,9 +87,10 @@ uv run ruff check . && uv run ruff format .
 | `src/pricepal/app.py` | The terminal app |
 | `src/pricepal/search.py` | Matching and ranking |
 | `src/pricepal/basket.py` | Totals, saving and exporting |
-| `src/pricepal/catalog.py` | Loading price catalogs |
-| `src/pricepal/importers.py` | Building catalogs from raw sources |
-| `data/raw/` | The original Whole Foods listing text |
+| `src/pricepal/catalog.py` | Loading and saving prices |
+| `src/pricepal/update.py` | Downloading prices |
+
+To refresh the bundled prices, run `uv run pricepal update --to src/pricepal/data`.
 
 ## License
 

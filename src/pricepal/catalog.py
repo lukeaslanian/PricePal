@@ -1,123 +1,92 @@
-"""Load the price catalogs that ship with PricePal, or ones you imported yourself."""
+"""Price catalogs: one store's products on one day."""
 
 from __future__ import annotations
 
-import csv
-from collections import defaultdict
-from collections.abc import Iterator
-from datetime import date, timedelta
+import json
+import os
+from dataclasses import dataclass, replace
+from datetime import date
 from importlib.resources import files
 from pathlib import Path
 
-from pricepal.models import TJ, WF, PricePoint, Product, to_cents
+from platformdirs import user_data_path
 
-DATA = Path(str(files("pricepal") / "data"))
-DEFAULT_TJ = DATA / "trader_joes.csv"
-DEFAULT_WF = DATA / "whole_foods.csv"
+from pricepal.models import STORE_NAMES, Product
 
-# The locations tracked by traderjoesprices.com.
-TJ_LOCATIONS = {
-    "546": "NYC East Village",
-    "701": "Chicago South Loop",
-    "31": "Los Angeles",
-    "452": "Austin Seaholm",
-}
-DEFAULT_TJ_LOCATION = "546"
-
-TJ_FIELDS = [
-    "sku",
-    "item_title",
-    "store_code",
-    "retail_price",
-    "first_seen",
-    "last_seen",
-    "in_stock",
-]
-WF_FIELDS = ["item_title", "retail_price", "regular_price", "prime_price", "per_lb", "as_of"]
-
-# A product missing from the newest month of data is treated as discontinued.
-STALE_AFTER = timedelta(days=30)
+BUNDLED = Path(str(files("pricepal") / "data"))
+# Where "pricepal update" puts newer prices, and where the basket lives.
+USER_DATA = user_data_path("pricepal", appauthor=False)
 
 
 class CatalogError(Exception):
-    """A catalog file is missing, unreadable or in the wrong format."""
+    """A catalog is missing, unreadable or in the wrong format."""
 
 
-def _rows(path: Path, fields: list[str]) -> Iterator[dict[str, str]]:
-    try:
-        with path.open(newline="", encoding="utf-8") as file:
-            reader = csv.DictReader(file)
-            missing = set(fields) - set(reader.fieldnames or [])
-            if missing:
-                raise CatalogError(
-                    f"{path} is missing columns: {', '.join(sorted(missing))}. "
-                    "Create catalogs with 'pricepal import-tj' or 'pricepal import-wf'."
-                )
-            yield from reader
-    except (OSError, UnicodeDecodeError) as error:
-        raise CatalogError(f"Could not read {path}: {error}") from error
+@dataclass(frozen=True)
+class Catalog:
+    store: str  # TJ or WF
+    location_id: str
+    location: str
+    as_of: str  # YYYY-MM-DD
+    products: list[Product]
 
+    @property
+    def title(self) -> str:
+        return f"{STORE_NAMES[self.store]}, {self.location}"
 
-def load_trader_joes(
-    path: Path = DEFAULT_TJ, location: str = DEFAULT_TJ_LOCATION
-) -> tuple[list[Product], str]:
-    """Return the current products at one location, and the date of the newest price."""
-    points: dict[str, list[PricePoint]] = defaultdict(list)
-    latest: dict[str, dict[str, str]] = {}
-    try:
-        for row in _rows(path, TJ_FIELDS):
-            if row["store_code"] != location:
-                continue
-            sku = row["sku"]
-            points[sku].append(
-                PricePoint(to_cents(row["retail_price"]), row["first_seen"], row["last_seen"])
-            )
-            if sku not in latest or row["last_seen"] >= latest[sku]["last_seen"]:
-                latest[sku] = row
-        if not latest:
-            raise CatalogError(f"{path} has no prices for Trader Joe's location {location}")
-        as_of = max(row["last_seen"] for row in latest.values())
-        cutoff = (date.fromisoformat(as_of) - STALE_AFTER).isoformat()
-    except (ArithmeticError, ValueError) as error:
-        raise CatalogError(f"{path} contains an invalid price or date") from error
-
-    products = []
-    for sku, row in latest.items():
-        if row["last_seen"] < cutoff:
-            continue
-        *earlier, current = sorted(points[sku], key=lambda point: point.last_seen)
-        products.append(
-            Product(
-                store=TJ,
-                sku=sku,
-                name=row["item_title"],
-                cents=current.cents,
-                in_stock=row["in_stock"] != "0",
-                history=tuple(earlier),
-            )
+    def save(self, folder: Path) -> Path:
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{self.store.lower()}.json"
+        header = {
+            "store": self.store,
+            "location_id": self.location_id,
+            "location": self.location,
+            "as_of": self.as_of,
+        }
+        # One product per line keeps the bundled files reviewable in Git.
+        lines = ",\n".join(
+            json.dumps({k: v for k, v in p.to_dict().items() if k != "store"}, ensure_ascii=False)
+            for p in self.products
         )
-    return products, as_of
+        text = f'{json.dumps(header, ensure_ascii=False)[:-1]}, "products": [\n{lines}\n]}}\n'
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(text, encoding="utf-8")
+        os.replace(temporary, path)
+        return path
 
-
-def load_whole_foods(path: Path = DEFAULT_WF) -> tuple[list[Product], str]:
-    """Return every Whole Foods product, and the date the prices were captured."""
-    products = []
-    as_of = ""
-    try:
-        for row in _rows(path, WF_FIELDS):
-            as_of = max(as_of, row["as_of"])
-            products.append(
-                Product(
-                    store=WF,
-                    name=row["item_title"],
-                    cents=to_cents(row["retail_price"]),
-                    regular_cents=to_cents(row["regular_price"]) if row["regular_price"] else None,
-                    prime_cents=to_cents(row["prime_price"]) if row["prime_price"] else None,
-                    per_lb=row["per_lb"] == "1",
-                )
+    @classmethod
+    def load(cls, path: Path) -> Catalog:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            products = [Product.from_dict({**p, "store": data["store"]}) for p in data["products"]]
+            date.fromisoformat(data["as_of"])
+            catalog = cls(
+                data["store"], data["location_id"], data["location"], data["as_of"], products
             )
-    except ArithmeticError as error:
-        raise CatalogError(f"{path} contains an invalid price") from error
-    if not products:
-        raise CatalogError(f"{path} has no products")
-    return products, as_of
+        except OSError as error:
+            raise CatalogError(f"Could not read {path}: {error}") from error
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            raise CatalogError(
+                f"{path} is damaged. Run 'pricepal update' to replace it."
+            ) from error
+        if not products:
+            raise CatalogError(f"{path} has no products. Run 'pricepal update' to replace it.")
+        return catalog
+
+
+def end_sales(products: list[Product], today: date) -> list[Product]:
+    """Put products back to their regular price once their sale is over."""
+    return [
+        replace(p, cents=p.regular_cents, regular_cents=None, prime_cents=None, sale_ends="")
+        if p.regular_cents and p.sale_ends and p.sale_ends < today.isoformat()
+        else p
+        for p in products
+    ]
+
+
+def load_catalog(store: str, today: date | None = None) -> Catalog:
+    """Load the downloaded catalog if there is one, otherwise the one shipped with PricePal."""
+    name = f"{store.lower()}.json"
+    path = USER_DATA / name if (USER_DATA / name).exists() else BUNDLED / name
+    catalog = Catalog.load(path)
+    return replace(catalog, products=end_sales(catalog.products, today or date.today()))

@@ -1,22 +1,18 @@
 import csv
+from dataclasses import replace
 
 import pytest
 
 from pricepal.app import BasketTable, PricePalApp, ResultsTable
 from pricepal.basket import Basket
-from pricepal.catalog import DEFAULT_TJ
 
 
 @pytest.fixture
 def make_app(tj, wf, tmp_path):
     def make(**overrides):
         options = {
-            "tj_products": tj,
-            "wf_products": wf,
-            "tj_date": "2024-12-07",
-            "wf_date": "2024-12-13",
-            "tj_path": DEFAULT_TJ,
-            "location": "546",
+            "tj": tj,
+            "wf": wf,
             "prime": False,
             "basket_path": tmp_path / "basket.json",
         }
@@ -37,7 +33,7 @@ async def test_add_edit_undo_and_reopen(make_app, tmp_path):
         assert app.focused.value == ""
         [line] = app.basket.lines
         assert line.label == "carrots"
-        assert line.tj.name == "Cut and Peeled Carrots"
+        assert "Carrots" in line.tj.name
         assert line.wf is not None
 
         await pilot.press("ctrl+b")
@@ -67,7 +63,7 @@ async def test_skipping_stores(make_app):
 
 
 async def test_item_sold_at_one_store(make_app, tj):
-    app = make_app(tj_products=[p for p in tj if "ummus" not in p.name])
+    app = make_app(tj=replace(tj, products=[p for p in tj.products if "ummus" not in p.name]))
     async with app.run_test() as pilot:
         await pilot.press(*"hummus", "enter")
         assert app.focused.id == "wf"
@@ -80,20 +76,20 @@ async def test_no_matches_and_empty_basket_are_harmless(make_app):
     async with app.run_test() as pilot:
         await pilot.press(*"zzzzqqq", "enter")
         assert app.focused.id == "search"
-        await pilot.press("ctrl+b", "plus", "d", "u", "f2", "f3", "f4")
+        await pilot.press("ctrl+b", "plus", "d", "u", "f2", "f4")
         assert app.basket.lines == []
 
 
-async def test_changing_location_reprices_the_basket(make_app):
+async def test_saved_basket_gets_current_prices(make_app, tj):
     app = make_app()
     async with app.run_test() as pilot:
         await pilot.press(*"carrots", "enter", "enter", "enter")
-        for _ in range(4):
-            await pilot.press("f3")
-            prices = {product.sku: product.cents for product in app.tj_products}
-            tj = app.basket.lines[0].tj
-            assert tj.cents == prices[tj.sku]
-        assert app.location == "546"
+        old = app.basket.lines[0].tj
+
+    dearer = [replace(p, cents=p.cents + 100) for p in tj.products]
+    reopened = make_app(tj=replace(tj, products=dearer))
+    async with reopened.run_test():
+        assert reopened.basket.lines[0].tj.cents == old.cents + 100
 
 
 async def test_switching_prices_keeps_a_half_finished_choice(make_app):

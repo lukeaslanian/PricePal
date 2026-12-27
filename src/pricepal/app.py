@@ -15,7 +15,7 @@ from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Header, Input, Static
 
 from pricepal.basket import Basket, Line
-from pricepal.catalog import TJ_LOCATIONS, CatalogError, load_trader_joes
+from pricepal.catalog import Catalog
 from pricepal.models import STORE_NAMES, TJ, WF, Product, money
 from pricepal.search import SearchIndex
 
@@ -37,16 +37,23 @@ class ResultsTable(DataTable):
 
     def on_mount(self) -> None:
         self.add_column("Price", key="price", width=8)
+        self.add_column("Per unit", key="unit", width=11)
         self.add_column("Product", key="product")
 
     def show(self, products: list[Product], prime: bool) -> None:
         self.products = products
         self.clear()
         for product in products:
-            name = Text(product.name)
+            name = Text(product.full_name)
+            if product.brand and product.brand.lower() not in {"produce", "meat", "seafood"}:
+                name.append(f"  {product.brand}", style="dim")
             if not product.in_stock:
                 name.append(" (out of stock)", style="dim")
-            self.add_row(Text(product.price_text(prime), justify="right"), name)
+            self.add_row(
+                Text(product.price_text(prime), justify="right"),
+                Text(product.unit_price_text(prime), justify="right"),
+                name,
+            )
 
     @property
     def highlighted(self) -> Product | None:
@@ -85,30 +92,14 @@ class PricePalApp(App[None]):
         Binding("escape", "new_search", "Search"),
         Binding("ctrl+b", "focus_basket", "Basket"),
         Binding("f2", "toggle_prime", "Prime prices"),
-        Binding("f3", "next_location", "TJ location"),
         Binding("f4", "export", "Export CSV"),
         Binding("ctrl+q", "quit", "Quit"),
     ]
 
-    def __init__(
-        self,
-        *,
-        tj_products: list[Product],
-        wf_products: list[Product],
-        tj_date: str,
-        wf_date: str,
-        tj_path: Path,
-        location: str,
-        prime: bool,
-        basket_path: Path,
-    ) -> None:
+    def __init__(self, *, tj: Catalog, wf: Catalog, prime: bool, basket_path: Path) -> None:
         super().__init__()
-        self.tj_products = tj_products
-        self.indexes = {TJ: SearchIndex(tj_products), WF: SearchIndex(wf_products)}
-        self.tj_date = tj_date
-        self.wf_date = wf_date
-        self.tj_path = tj_path
-        self.location = location
+        self.catalogs = {TJ: tj, WF: wf}
+        self.indexes = {TJ: SearchIndex(tj.products), WF: SearchIndex(wf.products)}
         self.prime = prime
         self.basket_path = basket_path
         self.basket = Basket()
@@ -169,12 +160,13 @@ class PricePalApp(App[None]):
             self.notify(f"Couldn't save the basket: {error}", severity="error", markup=False)
 
     def _reprice(self) -> None:
-        missing = self.basket.reprice_tj(self.tj_products)
-        if missing:
+        gone = sum(self.basket.reprice(catalog.products) for catalog in self.catalogs.values())
+        if gone:
             self.notify(
-                f"Not sold at this Trader Joe's, so keeping the old price: {missing}",
+                f"Basket products no longer listed, so keeping their old price: {gone}",
                 severity="warning",
             )
+        self._save()
 
     def _change_basket(self, lines: list[Line], cursor: int | None = None) -> None:
         self.undo_stack.append(self.basket.lines)
@@ -189,11 +181,10 @@ class PricePalApp(App[None]):
 
     def _refresh_titles(self) -> None:
         self.sub_title = "Prime prices" if self.prime else "Regular prices"
-        place = TJ_LOCATIONS.get(self.location, self.location)
-        self.query_one("#tj-panel").border_title = f"Trader Joe's, {place}"
-        self.query_one("#tj-panel").border_subtitle = f"prices from {self.tj_date}"
-        self.query_one("#wf-panel").border_title = "Whole Foods"
-        self.query_one("#wf-panel").border_subtitle = f"prices from {self.wf_date}"
+        for store, catalog in self.catalogs.items():
+            panel = self.query_one(f"#{store.lower()}-panel")
+            panel.border_title = catalog.title
+            panel.border_subtitle = f"prices from {catalog.as_of}"
 
     def _refresh_results(self) -> None:
         query = self.query_one(Input).value
@@ -209,11 +200,7 @@ class PricePalApp(App[None]):
             # Narrow terminals cut off the basket's last columns, so spell the line out here.
             line = self.basket.lines[focused.cursor_row]
             detail.update(
-                "  ·  ".join(
-                    f"{product.store} {product.price_text(self.prime)} {product.name}"
-                    for product in (line.tj, line.wf)
-                    if product
-                )
+                "  ·  ".join(self._describe(product) for product in (line.tj, line.wf) if product)
             )
             return
         product = focused.highlighted if isinstance(focused, ResultsTable) else None
@@ -222,16 +209,15 @@ class PricePalApp(App[None]):
             found = any(table.products for table in self.query(ResultsTable))
             detail.update(f"Nothing matches '{query}'." if query and not found else HINT)
             return
-        parts = [f"{product.price_text(self.prime)}  {product.name}"]
+        parts = [f"{product.price_text(self.prime)}  {product.full_name}"]
+        if product.brand:
+            parts.append(product.brand)
         if unit_price := product.unit_price_text(self.prime):
             parts.append(unit_price)
         if product.regular_cents and product.regular_cents > product.cents:
             parts.append(f"on sale, was {money(product.regular_cents)}")
         if product.prime_cents and not self.prime:
             parts.append(f"{money(product.prime_cents)} with Prime")
-        if product.history:
-            last = product.history[-1]
-            parts.append(f"was {money(last.cents)} until {last.last_seen}")
         detail.update("  ·  ".join(parts))
 
     def _refresh_basket(self, cursor: int | None = None) -> None:
@@ -254,9 +240,16 @@ class PricePalApp(App[None]):
     def _product_cell(self, product: Product | None, total: int | None) -> Text:
         if product is None or total is None:
             return Text("not chosen", style="dim")
-        name = product.name if len(product.name) <= 34 else product.name[:33] + "…"
+        name = product.full_name
+        if len(name) > 34:
+            name = name[:33] + "…"
         rate = f" ({product.price_text(self.prime)})" if product.per_lb else ""
         return Text(f"{money(total)}{rate}  {name}")
+
+    def _describe(self, product: Product) -> str:
+        unit_price = product.unit_price_text(self.prime)
+        price = product.price_text(self.prime) + (f" ({unit_price})" if unit_price else "")
+        return f"{product.store} {price} {product.full_name}"
 
     def _cheaper_cell(self, line: Line) -> Text:
         difference = line.difference(self.prime)
@@ -377,10 +370,7 @@ class PricePalApp(App[None]):
         if not self.undo_stack:
             self.notify("Nothing to undo.")
             return
-        self.basket.lines = self.undo_stack.pop()
-        # The location may have changed since, so bring the restored lines up to date.
-        self._reprice()
-        self._set_lines(self.basket.lines)
+        self._set_lines(self.undo_stack.pop())
 
     # --- Settings and export -----------------------------------------------------------------
 
@@ -389,29 +379,9 @@ class PricePalApp(App[None]):
         self._refresh_titles()
         self._redraw_prices()
 
-    def action_next_location(self) -> None:
-        codes = list(TJ_LOCATIONS)
-        code = codes[(codes.index(self.location) + 1) % len(codes)]
-        try:
-            self.tj_products, self.tj_date = load_trader_joes(self.tj_path, code)
-        except CatalogError as error:
-            self.notify(str(error), severity="error", markup=False)
-            return
-        self.location = code
-        self.indexes[TJ] = SearchIndex(self.tj_products)
-        # Lines are immutable, but the undo stack shares this list, so edit a copy.
-        self.basket.lines = list(self.basket.lines)
-        self._reprice()
-        self._save()
-        self._refresh_titles()
-        self._redraw_prices()
-
     def _redraw_prices(self) -> None:
         """Redraw everything without losing the place in a half-finished choice."""
         rows = {table: table.cursor_row for table in self.query(ResultsTable)}
-        if self.chosen_tj:
-            sku = self.chosen_tj.sku
-            self.chosen_tj = next((p for p in self.tj_products if p.sku == sku), self.chosen_tj)
         self._refresh_results()
         for table, row in rows.items():
             table.move_cursor(row=row)

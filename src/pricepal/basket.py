@@ -81,15 +81,17 @@ class Basket:
         line = self.lines[index]
         self.lines[index] = replace(line, quantity=max(1, line.quantity + change))
 
-    def reprice_tj(self, products: list[Product]) -> int:
-        """Swap in this catalog's Trader Joe's prices. Returns how many lines had no match."""
-        by_sku = {product.sku: product for product in products}
+    def reprice(self, products: list[Product]) -> int:
+        """Swap in current prices from one store. Returns how many lines it no longer sells."""
+        by_sku = {product.sku: product for product in products if product.sku}
+        side = "tj" if products and products[0].store == TJ else "wf"
         missing = 0
         for index, line in enumerate(self.lines):
-            if line.tj is None:
+            old = getattr(line, side)
+            if old is None:
                 continue
-            if line.tj.sku in by_sku:
-                self.lines[index] = replace(line, tj=by_sku[line.tj.sku])
+            if old.sku in by_sku:
+                self.lines[index] = replace(line, **{side: by_sku[old.sku]})
             else:
                 missing += 1
         return missing
@@ -158,9 +160,9 @@ class Basket:
                     [
                         line.label,
                         line.quantity,
-                        line.tj.name if line.tj else "",
+                        line.tj.full_name if line.tj else "",
                         dollars(line.tj_total()),
-                        line.wf.name if line.wf else "",
+                        line.wf.full_name if line.wf else "",
                         dollars(line.wf_total(prime)),
                         cheaper,
                     ]
