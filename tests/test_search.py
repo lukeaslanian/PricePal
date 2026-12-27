@@ -1,0 +1,60 @@
+import pytest
+
+from pricepal.models import TJ, WF, Product
+from pricepal.search import SearchIndex
+
+
+def names(query, *products, **kwargs):
+    index = SearchIndex([Product(TJ, name, 100) for name in products])
+    return [product.name for product in index.search(query, **kwargs)]
+
+
+def test_the_product_itself_beats_things_flavored_with_it():
+    assert names("carrots", "Carrot Cake", "Carrot Turmeric Juice", "Organic Rainbow Carrots")[
+        0
+    ] == ("Organic Rainbow Carrots")
+    assert names("butter", "Fig Butter", "Cultured Salted Butter")[0] == "Cultured Salted Butter"
+
+
+@pytest.mark.parametrize(
+    ("query", "name"),
+    [
+        ("berry", "Berries"),
+        ("cookies", "Cookie"),
+        ("tomatoes", "Tomato"),
+        ("bannana", "Bananas"),
+        ("carr", "Carrots"),
+        ("almond milk", "Unsweetened Almondmilk"),
+        ("almondmilk", "Almond Milk"),
+        ("creme", "Crème Fraîche"),
+        ("joes", "Trader Joe's Coffee"),
+        ("organic leeks", "Leeks"),
+    ],
+)
+def test_finds(query, name):
+    assert names(query, name, "Paper Towels") == [name]
+
+
+def test_every_important_word_must_match():
+    assert names("peanut butter", "Butter", "Peanuts") == []
+    assert names("organic", "Paper Towels") == []
+
+
+@pytest.mark.parametrize("query", ["", "   ", "!!", "the", "zzzzqqq"])
+def test_queries_with_nothing_to_find(query, tj):
+    assert SearchIndex(tj).search(query) == []
+
+
+def test_like_brings_the_counterpart_to_the_top():
+    shelf = SearchIndex(
+        [
+            Product(WF, name, 100)
+            for name in ("Peanut Butter, Crunchy, 16 oz", "Organic Creamy Peanut Butter, 16 oz")
+        ]
+    )
+    like = Product(TJ, "Organic Creamy Salted Peanut Butter", 100)
+    assert shelf.search("peanut butter", like=like)[0].name.startswith("Organic Creamy")
+
+
+def test_limit(tj):
+    assert len(SearchIndex(tj).search("cheese", limit=3)) == 3
