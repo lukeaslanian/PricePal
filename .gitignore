@@ -11,3 +11,7 @@ dist/
 # The full Trader Joe's price dump is ~90 MB. Import it instead of committing it.
 dump.csv
 pricepal-basket-*.csv
+
+# Web app build output
+/web/target/
+/web/dist/

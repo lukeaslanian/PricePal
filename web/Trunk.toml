@@ -1,0 +1,4 @@
+[build]
+release = true
+# Relative addresses, so the site also works from a folder such as example.com/pricepal/.
+public_url = "./"

@@ -1,0 +1,30 @@
+[package]
+name = "pricepal-web"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Compare Trader Joe's and Whole Foods grocery prices in your browser"
+license = "MIT"
+repository = "https://github.com/lukeaslanian/PricePal"
+publish = false
+
+[dependencies]
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-normalization = "0.1"
+
+# Only the page itself needs these, so the tests build quickly without them.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = "0.1"
+futures = { version = "0.3", default-features = false, features = ["async-await", "std"] }
+gloo-net = { version = "0.8", default-features = false, features = ["http"] }
+js-sys = "0.3"
+leptos = { version = "0.8", features = ["csr"] }
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "HtmlAnchorElement", "HtmlElement", "MediaQueryList", "RequestCache", "Storage", "Url"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"

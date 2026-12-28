@@ -180,9 +180,9 @@ def _score(query: list[str], similar: dict[str, dict[str, float]], entry: _Entry
     coverage = earned / possible
     if coverage < _MIN_COVERAGE:
         return 0.0
-    clutter = sum(
-        0.005 if word in _PLAIN or word.isdigit() else 0.03 for word in entry.tokens - matched
-    )
+    unmatched = entry.tokens - matched
+    plain = sum(word in _PLAIN or word.isdigit() for word in unmatched)
+    clutter = 0.005 * plain + 0.03 * (len(unmatched) - plain)
     phrase = _PHRASE_BONUS if any(a + b in entry.joined for a, b in pairwise(query)) else 0.0
     return coverage + position + phrase + entry.bonus - min(clutter, 0.2)
 
@@ -229,7 +229,7 @@ class SearchIndex:
         candidates = {number for word in found for number in self._containing.get(word, ())}
 
         ranked = []
-        for number in candidates:
+        for number in sorted(candidates):
             entry = self._entries[number]
             score = _score(words, similar, entry)
             if not score:
