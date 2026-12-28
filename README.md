@@ -8,8 +8,8 @@ shows which store is cheaper and what you'd pay buying each item wherever it cos
 There are two versions, with the same prices, search and totals:
 
 - **[Terminal app](#terminal-app)**, written in Python. It also downloads new prices.
-- **[Web app](#web-app)**, written in Rust and compiled to WebAssembly. It runs entirely in the
-  browser, on a computer or a phone.
+- **[Web app](#web-app)**, written in Rust and compiled to WebAssembly. Use it at
+  **[lukeaslanian.com/pricepal](https://lukeaslanian.com/pricepal/)**, on a computer or a phone.
 
 ## Terminal app
 
@@ -60,7 +60,10 @@ Run `pricepal --help` for every option.
 
 ![The web app comparing a basket of groceries](docs/web.png)
 
-You need [Rust](https://rustup.rs) and [Trunk](https://trunkrs.dev):
+It's live at [lukeaslanian.com/pricepal](https://lukeaslanian.com/pricepal/), and runs entirely in
+your browser.
+
+To run it yourself, you need [Rust](https://rustup.rs) and [Trunk](https://trunkrs.dev):
 
 ```bash
 rustup target add wasm32-unknown-unknown
@@ -74,8 +77,14 @@ Choose a product at each store, then select **Add to basket**. The keyboard work
 move through a list, and <kbd>Esc</kbd> starts a new search. Your basket is saved in the browser,
 separately from the terminal app's.
 
-To put it online, run `trunk build` and upload the `web/dist` folder to any static web host. There's
-no server to run.
+The source is in this repository, but the deployed copy is hosted from
+[lukeaslanian.github.io](https://github.com/lukeaslanian/lukeaslanian.github.io/tree/main/pricepal).
+To update it, build the app and copy it there, then commit that repository:
+
+```bash
+trunk build
+rsync -r --delete --exclude '.*' dist/ ../../lukeaslanian.github.io/pricepal/
+```
 
 ## Get today's prices
 

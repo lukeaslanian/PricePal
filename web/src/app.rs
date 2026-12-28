@@ -16,6 +16,16 @@ const STORES: [Store; 2] = [Store::TraderJoes, Store::WholeFoods];
 const BASKET_KEY: &str = "pricepal-basket";
 const PRIME_KEY: &str = "pricepal-prime";
 const MOST_RESULTS: usize = 50;
+/// Staples that both stores sell in similar packages.
+const EXAMPLE: [&str; 7] = [
+    "peanut butter",
+    "large eggs",
+    "organic hummus",
+    "black beans",
+    "sharp cheddar",
+    "baby spinach",
+    "marinara sauce",
+];
 
 /// One store's prices, ready to search.
 struct Shelf {
@@ -39,6 +49,16 @@ struct Shelves {
 }
 
 impl Shelves {
+    /// Fill a basket with each example item's best match at both stores.
+    fn example(&self) -> Vec<Line> {
+        let line = |label: &&str| {
+            let tj = self.tj.index.search(label, None, 1).pop()?;
+            let wf = self.wf.index.search(label, Some(&tj), 1).pop()?;
+            Some(Line { label: (*label).to_owned(), quantity: 1, tj: Some(tj), wf: Some(wf) })
+        };
+        EXAMPLE.iter().filter_map(line).collect()
+    }
+
     fn get(&self, store: Store) -> &Shelf {
         match store {
             Store::TraderJoes => &self.tj,
@@ -59,6 +79,8 @@ struct State {
     basket: RwSignal<Basket>,
     undo: RwSignal<Vec<Basket>>,
     notice: RwSignal<String>,
+    /// Whether the last line was just added, so the receipt can print it.
+    printing: RwSignal<bool>,
 }
 
 impl State {
@@ -90,6 +112,7 @@ impl State {
             basket: RwSignal::new(basket),
             undo: RwSignal::new(Vec::new()),
             notice: RwSignal::new(notice),
+            printing: RwSignal::new(false),
         }
     }
 
@@ -138,6 +161,7 @@ impl State {
         let label = self.query.get_untracked().trim().to_owned();
         let notice = format!("Added {label}");
         self.change_basket(|basket| basket.lines.push(Line { label, quantity: 1, tj, wf }));
+        self.printing.set(true);
         self.search(String::new());
         self.notice.set(notice);
         if browser::has_mouse() {
@@ -151,6 +175,7 @@ impl State {
         change(&mut after);
         if after != before {
             self.undo.update(|undo| undo.push(before));
+            self.printing.set(false);
             self.basket.set(after);
             self.notice.set(String::new());
         }
@@ -158,6 +183,7 @@ impl State {
 
     fn undo(&self) {
         if let Some(before) = self.undo.try_update(Vec::pop).flatten() {
+            self.printing.set(false);
             self.basket.set(before);
             self.notice.set(String::new());
         }
@@ -213,9 +239,11 @@ fn Shop(shelves: Arc<Shelves>) -> impl IntoView {
         }
     };
     let searching = move || state.query.with(|query| !query.trim().is_empty());
+    let filled = move || state.basket.with(|basket| !basket.lines.is_empty());
+    let receipt = shelves.clone();
 
     view! {
-        <div class="page" class:searching=searching on:keydown=escape>
+        <div class="page" class:searching=searching class:filled=filled on:keydown=escape>
             <header>
                 <h1>"PricePal"</h1>
                 <label class="prime">
@@ -238,8 +266,10 @@ fn Shop(shelves: Arc<Shelves>) -> impl IntoView {
                     prop:value=state.query
                     on:input=move |event| state.search(event_target_value(&event))
                 />
+                <p class="notice" role="status">
+                    {state.notice}
+                </p>
             </form>
-            <p class="notice" role="status">{state.notice}</p>
             <main>
                 <Show when=searching>
                     <div class="tabs">
@@ -268,7 +298,7 @@ fn Shop(shelves: Arc<Shelves>) -> impl IntoView {
                 <Show when=move || STORES.iter().any(|&store| state.pick(store).read().is_some())>
                     <Picks state />
                 </Show>
-                <BasketPanel state />
+                <Receipt state shelves=receipt.clone() />
             </main>
             <footer>
                 "PricePal isn't affiliated with Trader Joe's, Whole Foods Market or Amazon. "
@@ -298,10 +328,7 @@ fn move_through_list(event: KeyboardEvent) {
 
 #[component]
 fn Results(state: State, store: Store, shelves: Arc<Shelves>) -> impl IntoView {
-    let id = match store {
-        Store::TraderJoes => "tj",
-        Store::WholeFoods => "wf",
-    };
+    let id = store_class(store);
     let Catalog { location, as_of, .. } = &shelves.get(store).catalog;
     let source = format!("{location}, {as_of}");
     let results = Memo::new(move |_| {
@@ -311,13 +338,14 @@ fn Results(state: State, store: Store, shelves: Arc<Shelves>) -> impl IntoView {
         state.query.with(|query| index.search(query, like.as_ref(), MOST_RESULTS))
     });
     let empty = move || {
-        let query = state.query.get();
-        let query = query.trim();
-        if query.is_empty() {
-            "Matches show up here.".to_owned()
-        } else {
-            format!("Nothing matches “{query}”.")
-        }
+        state.query.with(|query| match query.trim() {
+            "" => format!("{} matches show up here.", store.name()),
+            query => format!("Nothing matches “{query}”."),
+        })
+    };
+    let bag = match store {
+        Store::TraderJoes => include_str!("../bag-tj.svg"),
+        Store::WholeFoods => include_str!("../bag-wf.svg"),
     };
 
     view! {
@@ -330,7 +358,12 @@ fn Results(state: State, store: Store, shelves: Arc<Shelves>) -> impl IntoView {
             <p class="source">{source}</p>
             <Show
                 when=move || !results.read().is_empty()
-                fallback=move || view! { <p class="empty">{empty}</p> }
+                fallback=move || {
+                    view! {
+                        <p class="empty">{empty}</p>
+                        <div class="bag" aria-hidden="true" inner_html=bag></div>
+                    }
+                }
             >
                 <ul id=format!("{id}-results") on:keydown=move_through_list>
                     {move || {
@@ -418,47 +451,87 @@ fn Picks(state: State) -> impl IntoView {
     }
 }
 
+/// The basket, printed as a receipt with both stores' prices.
 #[component]
-fn BasketPanel(state: State) -> impl IntoView {
+fn Receipt(state: State, shelves: Arc<Shelves>) -> impl IntoView {
     let filled = move || state.basket.with(|basket| !basket.lines.is_empty());
+    let dates = STORES.map(|store| {
+        let date = &shelves.get(store).catalog.as_of;
+        view! { <p>{format!("{} prices {date}", store.name())}</p> }
+    });
+    let verdict = move || {
+        let summary = state.basket.with(|basket| basket.summary(state.prime.get()));
+        match summary.cheaper() {
+            _ if summary.compared == 0 => "Nothing to compare yet".to_owned(),
+            None => "Both stores cost the same".to_owned(),
+            Some(store) => {
+                format!("{} is {} cheaper", store.name(), money((summary.wf - summary.tj).abs()))
+            }
+        }
+    };
+    let show_example = move |_| {
+        let lines = shelves.example();
+        state.change_basket(|basket| basket.lines = lines);
+    };
     let lines = move || {
         let prime = state.prime.get();
-        let lines = state.basket.get().lines.into_iter().enumerate();
-        lines.map(|(index, line)| view! { <BasketLine state index line prime /> }).collect_view()
+        let printing = state.printing.get();
+        let lines = state.basket.get().lines;
+        let last = lines.len().saturating_sub(1);
+        lines
+            .into_iter()
+            .enumerate()
+            .map(|(index, line)| {
+                view! { <ReceiptLine state index line prime printing=printing && index == last /> }
+            })
+            .collect_view()
     };
     view! {
-        <section class="basket" aria-labelledby="basket-title">
-            <h2 id="basket-title">"Basket"</h2>
-            <Show
-                when=filled
-                fallback=|| {
-                    view! {
-                        <p class="empty">
-                            "Search for an item, choose it at each store, and add it. The totals show which store is cheaper."
-                        </p>
-                    }
-                }
-            >
-                <Totals state />
-                <ul>{lines}</ul>
-            </Show>
-            <div class="actions">
-                <Show when=move || !state.undo.read().is_empty()>
-                    <button type="button" on:click=move |_| state.undo()>
-                        "Undo"
-                    </button>
-                </Show>
-                <Show when=filled>
-                    <button type="button" on:click=move |_| state.export()>
-                        "Export CSV"
-                    </button>
-                    <button
-                        type="button"
-                        on:click=move |_| state.change_basket(|basket| basket.lines.clear())
+        <section class="receipt" aria-labelledby="receipt-title">
+            <div class="slot" aria-hidden="true"></div>
+            <div class="shadow">
+                <div class="paper">
+                    <h2 id="receipt-title">"PricePal"</h2>
+                    <div class="dates">{dates}</div>
+                    <Show
+                        when=filled
+                        fallback=move || {
+                            view! {
+                                <p class="blank">
+                                    "No items yet. Search for something, choose it at each store, and add it."
+                                </p>
+                                <button type="button" on:click=show_example.clone()>
+                                    "See an example"
+                                </button>
+                            }
+                        }
                     >
-                        "Empty basket"
-                    </button>
-                </Show>
+                        <p class="verdict" role="status">
+                            {verdict}
+                        </p>
+                        <ul>{lines}</ul>
+                        <Totals state />
+                    </Show>
+                    <div class="actions">
+                        <Show when=move || !state.undo.read().is_empty()>
+                            <button type="button" on:click=move |_| state.undo()>
+                                "Undo"
+                            </button>
+                        </Show>
+                        <Show when=filled>
+                            <button type="button" on:click=move |_| state.export()>
+                                "Export CSV"
+                            </button>
+                            <button
+                                type="button"
+                                on:click=move |_| state.change_basket(|basket| basket.lines.clear())
+                            >
+                                "Empty basket"
+                            </button>
+                        </Show>
+                    </div>
+                    <div class="barcode" aria-hidden="true"></div>
+                </div>
             </div>
         </section>
     }
@@ -467,9 +540,17 @@ fn BasketPanel(state: State) -> impl IntoView {
 #[component]
 fn Totals(state: State) -> impl IntoView {
     move || {
-        let prime = state.prime.get();
         let basket = state.basket.read();
-        let summary = basket.summary(prime);
+        let summary = basket.summary(state.prime.get());
+        let cheaper = summary.cheaper();
+        let mut totals = Vec::new();
+        if summary.compared > 0 {
+            totals.push((Some(Store::TraderJoes), summary.tj));
+            totals.push((Some(Store::WholeFoods), summary.wf));
+            if summary.split < summary.tj.min(summary.wf) {
+                totals.push((None, summary.split));
+            }
+        }
         let mut notes = Vec::new();
         let one_store = basket.lines.len() - summary.compared;
         if one_store > 0 {
@@ -480,98 +561,67 @@ fn Totals(state: State) -> impl IntoView {
             notes
                 .push("For prices per pound, set the quantity to the number of pounds.".to_owned());
         }
-        let verdict = match summary.cheaper() {
-            _ if summary.compared == 0 => {
-                "Nothing to compare yet. Choose a product at both stores.".to_owned()
-            }
-            None => "Both stores cost the same".to_owned(),
-            Some(store) => {
-                format!("{} is {} cheaper", store.name(), money((summary.wf - summary.tj).abs()))
-            }
-        };
-        let totals = (summary.compared > 0).then(|| {
-            let saves = summary.split < summary.tj.min(summary.wf);
+        let totals = totals.into_iter().map(|(store, cents)| {
+            let marked = store.is_some() && store == cheaper;
             view! {
-                <dl>
-                    <div class="tj">
-                        <dt>"Trader Joe's"</dt>
-                        <dd>{money(summary.tj)}</dd>
-                    </div>
-                    <div class="wf">
-                        <dt>"Whole Foods"</dt>
-                        <dd>{money(summary.wf)}</dd>
-                    </div>
-                    {saves
-                        .then(|| {
-                            view! {
-                                <div>
-                                    <dt>"Best of both"</dt>
-                                    <dd>{money(summary.split)}</dd>
-                                </div>
-                            }
-                        })}
-                </dl>
+                <div class=store.map_or("", store_class) class:cheaper=marked>
+                    <dt>{store.map_or("Best of both", Store::name)}</dt>
+                    <dd>{money(cents)}</dd>
+                </div>
             }
         });
         view! {
             <div class="totals">
-                <p class="verdict" role="status">
-                    {verdict}
-                </p>
-                {totals}
+                <dl>{totals.collect_view()}</dl>
                 {(!notes.is_empty()).then(|| view! { <p class="note">{notes.join(" ")}</p> })}
             </div>
         }
     }
 }
 
+fn store_class(store: Store) -> &'static str {
+    match store {
+        Store::TraderJoes => "tj",
+        Store::WholeFoods => "wf",
+    }
+}
+
 #[component]
-fn BasketLine(state: State, index: usize, line: Line, prime: bool) -> impl IntoView {
-    let difference = line.difference(prime);
-    let cheaper = match difference {
+fn ReceiptLine(
+    state: State,
+    index: usize,
+    line: Line,
+    prime: bool,
+    printing: bool,
+) -> impl IntoView {
+    let cheaper = match line.difference(prime) {
         None | Some(0) => None,
         Some(gap) if gap > 0 => Some(Store::TraderJoes),
         Some(_) => Some(Store::WholeFoods),
     };
     let side = |store: Store| {
-        let (total, name) = match (line.total(store, prime), line.product(store)) {
-            (Some(total), Some(product)) => {
-                let rate = if product.per_lb {
-                    format!(" ({})", product.price_text(prime))
-                } else {
-                    String::new()
-                };
-                (money(total), product.full_name() + &rate)
-            }
-            _ => ("–".to_owned(), "nothing chosen".to_owned()),
-        };
+        let total = line.total(store, prime);
+        let name = line.product(store).map_or("nothing chosen".to_owned(), |product| {
+            let rate = product.per_lb.then(|| format!(" ({})", product.price_text(prime)));
+            product.full_name() + &rate.unwrap_or_default()
+        });
         view! {
-            <p class=store.code().to_lowercase() class:cheaper=cheaper == Some(store)>
-                <span class="tag" title=store.name()>
-                    {store.code()}
-                </span>
-                <span class="total">{total}</span>
+            <p class=store_class(store) class:cheaper=cheaper == Some(store)>
+                <abbr title=store.name()>{store.code()}</abbr>
                 <span class="name">{name}</span>
+                <span class="price">{total.map_or("–".to_owned(), money)}</span>
             </p>
         }
     };
     let sides = STORES.map(side);
-    let saving = match (cheaper, difference) {
-        (Some(store), Some(gap)) => format!("{} by {}", store.code(), money(gap.abs())),
-        (None, Some(_)) => "Same price".to_owned(),
-        _ => String::new(),
-    };
     let quantity = line.quantity;
     let label = line.label;
     let set_quantity = move |quantity: u32| {
         state.change_basket(|basket| basket.lines[index].quantity = quantity.max(1));
     };
     view! {
-        <li>
-            <div class="heading">
-                <h3>{label.clone()}</h3>
-                <span class="saving">{saving}</span>
-            </div>
+        <li class:printing=printing>
+            <h3>{label.clone()}</h3>
             {sides}
             <div class="edit">
                 <button
