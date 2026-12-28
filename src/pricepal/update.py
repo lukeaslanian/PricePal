@@ -7,6 +7,7 @@ import re
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import date
 from html import unescape
 from http.client import HTTPException
@@ -15,7 +16,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from pricepal.catalog import Catalog
-from pricepal.models import TJ, WF, Product, to_cents
+from pricepal.models import MULTIPACK, TJ, WF, Product, to_cents
 
 # Daily prices for every Trader Joe's, published at https://github.com/spencerrego/tjsprices-data
 TJ_DATA = "https://raw.githubusercontent.com/spencerrego/tjsprices-data/HEAD"
@@ -141,6 +142,36 @@ def _whole_foods_product(raw: dict[str, Any]) -> Product | None:
     )
 
 
+_DRINK = re.compile(
+    r"\b(?:water|soda|seltzer|cola|tonic|sparkling|beer|ale|lager|ipa|pilsner|stout|cider"
+    r"|kombucha|juice|lemonade|tea|coffee|milk|drink|spritz)\b",
+    re.IGNORECASE,
+)
+
+
+def _may_be_multipack(product: Product) -> bool:
+    """Spot drinks like "Sparkling Water, 12 FZ" at $5.49, which is the price of twelve cans."""
+    size = product.amount
+    return bool(
+        size
+        and size[1] == "fl oz"
+        and size[0] <= 17
+        and (product.regular_cents or product.cents) >= 450
+        and _DRINK.search(product.name)
+        and not MULTIPACK.search(product.name)
+    )
+
+
+def _pack_count(slug: str, sku: str) -> int:
+    """Read the pack size from a product's own page, or 1 if it doesn't say."""
+    try:
+        page = _fetch(f"{WF_SITE}/product/{slug}", attempts=1).decode("utf-8", "replace")
+    except UpdateError:
+        return 1  # Worth knowing, but not worth failing the update over.
+    found = re.search(rf'\(Pack of (\d+)\)","asin":"{re.escape(sku)}"', page, re.IGNORECASE)
+    return max(1, int(found[1])) if found else 1
+
+
 def download_whole_foods(slug: str, progress: Progress = lambda done, total: None) -> Catalog:
     """Fetch every product a store lists.
 
@@ -181,11 +212,21 @@ def download_whole_foods(slug: str, progress: Progress = lambda done, total: Non
             for _ in passes("all-products", min(total, 10_000)):
                 if len(found) >= total * _ENOUGH:
                     break
-        products = [product for product in map(_whole_foods_product, found.values()) if product]
+        products = []
+        unclear: list[tuple[Product, str]] = []
+        for raw in found.values():
+            product = _whole_foods_product(raw)
+            if product and _may_be_multipack(product):
+                unclear.append((product, raw["slug"]))
+            elif product:
+                products.append(product)
     except (ArithmeticError, AttributeError, IndexError, KeyError, TypeError) as error:
         raise UpdateError("The Whole Foods site has changed format.") from error
 
-    if not products or len(found) < total * _MIN_COMPLETE:
+    if not (products or unclear) or len(found) < total * _MIN_COMPLETE:
         raise UpdateError(f"Whole Foods lists {total:,} products but only {len(found):,} arrived.")
+    with ThreadPoolExecutor(_WORKERS) as pool:
+        packs = pool.map(lambda item: _pack_count(item[1], item[0].sku), unclear)
+        products += [replace(item[0], pack=n) for item, n in zip(unclear, packs, strict=True)]
     products.sort(key=lambda product: (product.name, product.sku))
     return Catalog(WF, slug, name, date.today().isoformat(), products)

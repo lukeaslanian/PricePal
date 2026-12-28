@@ -14,7 +14,7 @@ def site(monkeypatch):
     """Serve pages from a dict instead of the internet."""
     pages = {}
 
-    def fetch(url):
+    def fetch(url, attempts=4):
         for start, page in pages.items():
             if url.startswith(start):
                 body = page(url) if callable(page) else page
@@ -116,6 +116,25 @@ def test_whole_foods_prices(site):
         prime_cents=225,
         sale_ends="2030-01-05",
     )
+
+
+def test_unlabeled_multipacks_are_looked_up(site):
+    water = {"name": "Sparkling Water, 12 FZ", "brand": "365", "regularPrice": 5.49}
+    whole_foods(
+        site,
+        [
+            water | {"slug": "water-b01"},
+            water | {"slug": "water-b02"},  # Its page is missing.
+            water | {"slug": "water-b03", "regularPrice": 1.29},  # Clearly a single can.
+        ],
+    )
+    site[f"{update.WF_SITE}/product/water-b01"] = (
+        b'"dimensionValue":"12 Fl Oz (Pack of 12)","asin":"B01"'
+    )
+    twelve, unknown, single = download_whole_foods("hstreet").products
+    assert twelve.full_name == "Sparkling Water, 12 FZ (12-pack)"
+    assert twelve.unit_price_text() == "3.8¢/fl oz"
+    assert (unknown.pack, single.pack) == (1, 1)
 
 
 def test_whole_foods_failures(site):

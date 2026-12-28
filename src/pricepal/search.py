@@ -73,6 +73,7 @@ _QUALIFIER = re.compile(r"\b(?:with|in|for|from)\b|(?<=\w )no\b")
 _HOUSE_BRANDS = ("365", "whole foods", "produce", "meat", "seafood")
 _HOUSE_BRAND_BONUS = 0.05
 _PHRASE_BONUS = 0.1
+_SAME_SIZE_BONUS = 0.3
 
 _MIN_COVERAGE = 0.6
 _MIN_TYPO_RATIO = 80
@@ -186,6 +187,14 @@ def _score(query: list[str], similar: dict[str, dict[str, float]], entry: _Entry
     return coverage + position + phrase + entry.bonus - min(clutter, 0.2)
 
 
+def _size_likeness(one: Product, other: Product) -> float:
+    """Compare package sizes: 1 for the same size, 0.5 for half or double, and so on."""
+    a, b = one.amount, other.amount
+    if a is None or b is None or a[1] != b[1]:
+        return 0.5  # Can't tell, so neither reward nor rule it out.
+    return min(a[0], b[0]) / max(a[0], b[0])
+
+
 class SearchIndex:
     def __init__(self, products: list[Product]) -> None:
         self._entries = [entry for entry in map(_index, products) if entry.tokens]
@@ -200,8 +209,8 @@ class SearchIndex:
     def search(self, query: str, like: Product | None = None, limit: int = 50) -> list[Product]:
         """Return the best matches for ``query``, best first.
 
-        ``like`` is the product already chosen at the other store. Products that resemble it move
-        up, so its counterpart is usually the first result.
+        ``like`` is the product already chosen at the other store. Products that resemble it in
+        name and package size move up, so its counterpart is usually the first result.
         """
         words = tokenize(query)
         if not words:
@@ -225,7 +234,8 @@ class SearchIndex:
             score = _score(words, similar, entry)
             if not score:
                 continue
-            if reference:
+            if like and reference:
+                score += _SAME_SIZE_BONUS * _size_likeness(like, entry.product)
                 score += 0.8 * fuzz.token_sort_ratio(reference.text, entry.text) / 100
                 if ("organic" in reference.tokens) != ("organic" in entry.tokens):
                     score -= 0.15

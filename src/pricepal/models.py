@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, fields
 from decimal import ROUND_HALF_UP, Decimal
+from functools import cache
 from typing import Any
 
 TJ = "TJ"
@@ -42,23 +43,30 @@ _SIZES = [
     (re.compile(rf"{_NUMBER}[ -]?(?:{names})\b", re.IGNORECASE), base, factor)
     for names, base, factor in _UNITS
 ]
-_MULTIPACK = re.compile(r"\d ?-?(?:pk|pack)\b", re.IGNORECASE)
+MULTIPACK = re.compile(r"(\d+) ?-?(?:pk|packs?)\b|\bpack of (\d+)\b", re.IGNORECASE)
+_BIGGEST_CAN = 20  # fl oz
 
 
+@cache
 def parse_size(name: str) -> tuple[float, str] | None:
     """Return ``(amount, base unit)`` for the package size in a product name.
 
-    Returns None when there is no size, or when the name gives several. In "4PK, 12 fl oz" the
-    12 fl oz could be one can or all four, so any price per ounce would be a guess.
+    "Soda 4PK, 12 fl oz" is four 12 fl oz cans. Returns None when there is no size, or when it's
+    unclear: in "Yogurt 4 Pack, 16 oz" the 16 oz could be one tub or all four.
     """
     sizes = [
         (float(amount) * factor, base)
         for pattern, base, factor in _SIZES
         for amount in pattern.findall(name)
     ]
-    if len(sizes) != 1 or not sizes[0][0] or _MULTIPACK.search(name):
+    if len(sizes) != 1 or not sizes[0][0]:
         return None
-    return sizes[0]
+    amount, unit = sizes[0]
+    if pack := MULTIPACK.search(name):
+        if unit != "fl oz" or amount > _BIGGEST_CAN:
+            return None
+        amount *= int(pack[1] or pack[2])
+    return (amount, unit) if amount else None
 
 
 @dataclass(frozen=True)
@@ -69,6 +77,7 @@ class Product:
     sku: str = ""
     brand: str = ""
     size: str = ""
+    pack: int = 1  # For multipacks whose name gives only the size of one can.
     per_lb: bool = False
     in_stock: bool = True
     # Whole Foods only: what it costs off sale, what Prime members pay, and the sale's last day.
@@ -79,9 +88,16 @@ class Product:
     @property
     def full_name(self) -> str:
         """The name with its size, when the size says something the name doesn't."""
-        if not self.size or self.size == "1 Each" or self.size.lower() in self.name.lower():
-            return self.name
-        return f"{self.name}, {self.size}"
+        name = self.name
+        if self.size and self.size != "1 Each" and self.size.lower() not in name.lower():
+            name = f"{name}, {self.size}"
+        return f"{name} ({self.pack}-pack)" if self.pack > 1 else name
+
+    @property
+    def amount(self) -> tuple[float, str] | None:
+        """How much is in the package, or None if that isn't known or it's sold by weight."""
+        size = None if self.per_lb else parse_size(self.size or self.name)
+        return (size[0] * self.pack, size[1]) if size else None
 
     def price(self, prime: bool = False) -> int:
         if prime and self.prime_cents is not None:
@@ -93,7 +109,7 @@ class Product:
 
     def unit_price_text(self, prime: bool = False) -> str:
         """Price per ounce, fluid ounce or item, or nothing when the size isn't known."""
-        size = (16.0, "oz") if self.per_lb else parse_size(self.size or self.name)
+        size = (16.0, "oz") if self.per_lb else self.amount
         if size is None or size == (1, "ct"):
             return ""
         amount, unit = size

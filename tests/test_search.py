@@ -87,3 +87,19 @@ def test_plain_versions_of_everyday_items_come_first():
         ]
     )
     assert index.search("bananas")[0].name == "Banana"
+
+
+def test_like_prefers_a_similar_package_size():
+    sizes = ("128 FZ", "64 FZ", "8 FZ")
+    index = SearchIndex([Product(WF, f"Whole Milk, {size}", 100) for size in sizes])
+    for size, expected in (("8 Fl Oz", "8 FZ"), ("2 Qt", "64 FZ"), ("1 Gallon", "128 FZ")):
+        like = Product(TJ, "Whole Milk", 100, size=size)
+        assert index.search("milk", like=like)[0].name == f"Whole Milk, {expected}"
+
+
+def test_size_does_not_outweigh_being_the_right_product():
+    index = SearchIndex(
+        [Product(WF, "Almond Butter, 16 OZ", 100), Product(WF, "Peanut Butter, 28 OZ", 100)]
+    )
+    like = Product(TJ, "Creamy Peanut Butter", 100, size="16 Oz")
+    assert index.search("butter", like=like)[0].name == "Peanut Butter, 28 OZ"

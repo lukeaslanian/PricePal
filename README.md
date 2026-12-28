@@ -23,7 +23,7 @@ there is nothing else to download.
 
 1. Type an item, such as `carrots`. Both stores update as you type.
 2. Press <kbd>Enter</kbd>, move to the Trader Joe's product you want, and press <kbd>Enter</kbd>.
-3. Do the same for Whole Foods, where the closest matches to your first choice are listed first.
+3. Do the same for Whole Foods, where products like your first choice, in a similar size, are listed first.
 
 | Key | What it does |
 | --- | --- |
@@ -53,7 +53,7 @@ Run `pricepal --help` for every option.
 pricepal update
 ```
 
-PricePal comes with prices from December 27, 2026 for two stores in Washington, DC: Trader Joe's
+PricePal comes with prices from late December 2026 for two stores in Washington, DC: Trader Joe's
 in Union Market and Whole Foods on H Street. To use your own stores:
 
 ```bash
