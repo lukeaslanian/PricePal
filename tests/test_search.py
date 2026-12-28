@@ -29,6 +29,7 @@ def test_the_product_itself_beats_things_flavored_with_it():
         ("creme", "Crème Fraîche"),
         ("joes", "Trader Joe's Coffee"),
         ("organic leeks", "Leeks"),
+        ("oat milk", "Non-Dairy Oat Beverage"),
     ],
 )
 def test_finds(query, name):
@@ -70,3 +71,19 @@ def test_brands_can_be_searched_and_the_house_brand_comes_first():
     )
     assert [p.brand for p in index.search("zevia cola")] == ["Zevia"]
     assert index.search("peanut butter")[0].brand.startswith("365")
+
+
+def test_plain_versions_of_everyday_items_come_first():
+    peanut = names("peanut butter", "Energy Bar Peanut Butter", "Peanut Butter Creamy Salted")
+    assert peanut[0] == "Peanut Butter Creamy Salted"
+    cheddar = names("cheddar cheese", "Cheddar Macaroni & Cheese", "Unexpected Cheddar Cheese")
+    assert cheddar[0] == "Unexpected Cheddar Cheese"
+    juice = names("orange juice", "Orange Peach Mango Juice", "100% Orange Juice No Pulp")
+    assert juice[0] == "100% Orange Juice No Pulp"
+    index = SearchIndex(
+        [
+            Product(WF, "Organic Sliced Strawberries and Bananas", 849, brand="365"),
+            Product(WF, "Banana", 59, brand="PRODUCE", per_lb=True),
+        ]
+    )
+    assert index.search("bananas")[0].name == "Banana"

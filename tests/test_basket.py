@@ -33,6 +33,8 @@ def test_money_is_exact():
         ("Lemons", None),
         ("Soda, 4PK, 12 fl oz", None),
         ("Bars 4 Count, 5 OZ", None),
+        ("Powder - 5g Fiber", None),
+        ("Chocolate, 100 g", (100 / 28.3495, "oz")),
         ("Nothing, 0 oz", None),
     ],
 )
@@ -80,6 +82,7 @@ def test_unit_prices():
     assert Product(TJ, "Nuts", 499, size="16 Oz").unit_price_text() == "31.2¢/oz"
     assert Product(WF, "Nuts, 8 oz", 400, prime_cents=200).unit_price_text(prime=True) == "25.0¢/oz"
     assert Product(WF, "Beef", 800, per_lb=True).unit_price_text() == "50.0¢/oz"
+    assert Product(TJ, "Saffron", 899, size="0.02 Oz").unit_price_text() == "$449.50/oz"
     assert Product(TJ, "Mango", 100, size="1 Each").unit_price_text() == ""
 
 

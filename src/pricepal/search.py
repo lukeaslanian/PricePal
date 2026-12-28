@@ -66,11 +66,13 @@ _SIZE = re.compile(
     r"|quarts?|qt|pints?|pt|ml|liters?|lt|l|grams?|gr|g|count|ct|packs?|pk|each|ea)\b"
 )
 _SEGMENTS = re.compile(r",|:|\s[-–]\s|/")
-_QUALIFIER = re.compile(r"\b(?:with|in|for|from)\b")
+_QUALIFIER = re.compile(r"\b(?:with|in|for|from)\b|(?<=\w )no\b")
 
 # Trader Joe's sells mostly its own brand, so Whole Foods' own brands are the closest comparison.
-_HOUSE_BRANDS = ("365", "whole foods")
+# "Produce" and the like are how Whole Foods labels loose fruit, vegetables, meat and fish.
+_HOUSE_BRANDS = ("365", "whole foods", "produce", "meat", "seafood")
 _HOUSE_BRAND_BONUS = 0.05
+_PHRASE_BONUS = 0.1
 
 _MIN_COVERAGE = 0.6
 _MIN_TYPO_RATIO = 80
@@ -112,12 +114,18 @@ class _Entry:
 
 
 def _index(product: Product) -> _Entry:
-    cleaned = _SIZE.sub(" ", _PARENTHESES.sub(" ", _fold(product.name)))
+    name = _fold(product.name)
+    if "non-dairy" in name:
+        # Trader Joe's labels say "Non-Dairy Oat Beverage", but people look for oat milk.
+        name = name.replace("beverage", "milk")
+    cleaned = _SIZE.sub(" ", _PARENTHESES.sub(" ", name))
     heads = []
     for segment in _SEGMENTS.split(cleaned):
         words = tokenize(_QUALIFIER.split(segment, maxsplit=1)[0])
-        if words:
-            heads.append(words[-1])
+        # In "Peanut Butter Creamy Salted" the noun is "butter".
+        nouns = [word for word in words if word not in _PLAIN] or words
+        if nouns:
+            heads.append(nouns[-1])
     tokens = tokenize(cleaned) or tokenize(product.name)
     return _Entry(
         product=product,
@@ -171,8 +179,11 @@ def _score(query: list[str], similar: dict[str, dict[str, float]], entry: _Entry
     coverage = earned / possible
     if coverage < _MIN_COVERAGE:
         return 0.0
-    clutter = sum(0.005 if word in _PLAIN else 0.03 for word in entry.tokens - matched)
-    return coverage + position + entry.bonus - min(clutter, 0.2)
+    clutter = sum(
+        0.005 if word in _PLAIN or word.isdigit() else 0.03 for word in entry.tokens - matched
+    )
+    phrase = _PHRASE_BONUS if any(a + b in entry.joined for a, b in pairwise(query)) else 0.0
+    return coverage + position + phrase + entry.bonus - min(clutter, 0.2)
 
 
 class SearchIndex:

@@ -33,7 +33,8 @@ _UNITS = [
     (r"pints?|pt", "fl oz", 16),
     (r"ml", "fl oz", 1 / 29.5735),
     (r"liters?|lt|l", "fl oz", 33.814),
-    (r"grams?|gr|g", "oz", 1 / 28.3495),
+    # Only at the end of a phrase, because "20g Protein" is nutrition rather than size.
+    (r"(?:grams?|gr|g)(?= ?(?:$|[,)]))", "oz", 1 / 28.3495),
     (r"count|ct|each", "ct", 1),
     (r"doz(?:en)?", "ct", 12),
 ]
@@ -96,7 +97,8 @@ class Product:
         if size is None or size == (1, "ct"):
             return ""
         amount, unit = size
-        return f"{self.price(prime) / amount:.1f}¢/{unit}"
+        cents = self.price(prime) / amount
+        return f"{cents:.1f}¢/{unit}" if cents < 99.95 else f"{money(round(cents))}/{unit}"
 
     def to_dict(self) -> dict[str, Any]:
         """Return the product as plain data, leaving out anything at its default."""
