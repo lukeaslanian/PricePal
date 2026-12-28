@@ -137,6 +137,33 @@ def test_unlabeled_multipacks_are_looked_up(site):
     assert (unknown.pack, single.pack) == (1, 1)
 
 
+@pytest.mark.parametrize(
+    ("page", "pack"),
+    [
+        ('"dimensionValue":"8 Fl Oz (Pack of 6)","asin":"B01"', 6),
+        ('"name":"Bitters & Soda - 12oz Cans (Pack of 4) - Zero Sugar","asin":"B01"', 4),
+        ('"veryShortName":"1% Chocolate Milk Box, 6ct 8oz","asin":"B01"', 6),
+        ('"dimensionValue":"12 Fl Oz (Pack of 1)","asin":"B01","name":"12 Pack","asin":"B02"', 1),
+        ('"name":"Cold Brew","asin":"B01"', 1),
+    ],
+)
+def test_pack_count(site, page, pack):
+    site[f"{update.WF_SITE}/product/milk-b01"] = page.encode()
+    assert update._pack_count("milk-b01", "b01") == pack
+
+
+def test_only_likely_multipacks_are_looked_up():
+    def unclear(name, cents):
+        return update._may_be_multipack(Product(WF, name, cents))
+
+    assert unclear("Organic Chocolate Milk, 8 FZ", 1099)
+    assert unclear("Organic Lemonade Multipack, 6.75 FZ", 419)
+    assert not unclear("Coconut Water, 16 FZ", 399)
+    assert not unclear("Milk & Cookies Ice Cream, 1 PT", 503)
+    assert not unclear("Trappist Ale Single, 11.2 FZ", 599)
+    assert not unclear("Lager 6pk, 12 FZ", 1099)
+
+
 def test_whole_foods_failures(site):
     listing = [{"slug": "a-b01", "name": "A", "brand": "", "regularPrice": 1}]
     whole_foods(site, listing, promised=100)

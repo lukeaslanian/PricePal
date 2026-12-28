@@ -147,29 +147,43 @@ _DRINK = re.compile(
     r"|kombucha|juice|lemonade|tea|coffee|milk|drink|spritz)\b",
     re.IGNORECASE,
 )
+_NOT_A_DRINK = re.compile(
+    r"\b(?:ice cream|gelato|dessert|pops|popsicles|bars|vinegar|vinaigrette|shampoo|conditioner"
+    r"|soap|wash|lotion|cleanser|cleaner|moisturizer|toner|oil|extract|hair|hand|face"
+    r"|facial|body|mask|collagen|sgl|single)\b",
+    re.IGNORECASE,
+)
+_SAYS_PACK = re.compile(r"\b(?:multipack|pack|duo)\b", re.IGNORECASE)
+_COUNT = re.compile(rf"{MULTIPACK.pattern}|\b(\d+) ?-?(?:ct|count)\b", re.IGNORECASE)
 
 
 def _may_be_multipack(product: Product) -> bool:
     """Spot drinks like "Sparkling Water, 12 FZ" at $5.49, which is the price of twelve cans."""
     size = product.amount
-    return bool(
-        size
-        and size[1] == "fl oz"
-        and size[0] <= 17
-        and (product.regular_cents or product.cents) >= 450
-        and _DRINK.search(product.name)
-        and not MULTIPACK.search(product.name)
-    )
+    if not size or size[1] != "fl oz" or size[0] > 17:
+        return False
+    if MULTIPACK.search(product.name) or _NOT_A_DRINK.search(product.name):
+        return False
+    pricey = (product.regular_cents or product.cents) >= 450 and _DRINK.search(product.name)
+    return bool(pricey or _SAYS_PACK.search(product.name))
 
 
 def _pack_count(slug: str, sku: str) -> int:
-    """Read the pack size from a product's own page, or 1 if it doesn't say."""
+    """Read the pack size from a product's own page, or 1 if it doesn't say.
+
+    The page gives it as a size option, "8 Fl Oz (Pack of 6)", or in one of the product's longer
+    names, "Chocolate Milk Box, 6ct 8oz". Each is followed by the ID of the product it's about.
+    """
     try:
-        page = _fetch(f"{WF_SITE}/product/{slug}", attempts=1).decode("utf-8", "replace")
+        page = _fetch(f"{WF_SITE}/product/{slug}").decode("utf-8", "replace")
     except UpdateError:
         return 1  # Worth knowing, but not worth failing the update over.
-    found = re.search(rf'\(Pack of (\d+)\)","asin":"{re.escape(sku)}"', page, re.IGNORECASE)
-    return max(1, int(found[1])) if found else 1
+    for field in ("dimensionValue", "name", "veryShortName"):
+        pattern = rf'"{field}":"([^"]*)","asin":"{re.escape(sku)}"'
+        for text in re.findall(pattern, page, re.IGNORECASE):
+            if found := _COUNT.search(text):
+                return max(1, int(found[1] or found[2] or found[3]))
+    return 1
 
 
 def download_whole_foods(slug: str, progress: Progress = lambda done, total: None) -> Catalog:

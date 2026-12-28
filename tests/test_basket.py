@@ -33,6 +33,8 @@ def test_money_is_exact():
         ("Lemons", None),
         ("Soda, 4PK, 12 fl oz", (48, "fl oz")),
         ("Water, 12 Fl Oz (pack of 12)", (144, "fl oz")),
+        ("Rose Wine, 4 X 250 Ml Cans", (pytest.approx(33.814, abs=0.001), "fl oz")),
+        ("Apple Sauce Cups, 6 x 4oz (Pack of 1)", (24, "oz")),
         ("Soda 12-pack, 144 fl oz", None),
         ("Yogurt 4 Pack, 16 oz", None),
         ("Bars 4 Count, 5 OZ", None),

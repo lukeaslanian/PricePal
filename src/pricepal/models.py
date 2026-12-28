@@ -44,6 +44,7 @@ _SIZES = [
     for names, base, factor in _UNITS
 ]
 MULTIPACK = re.compile(r"(\d+) ?-?(?:pk|packs?)\b|\bpack of (\d+)\b", re.IGNORECASE)
+_TIMES = re.compile(r"\b(\d+) ?x ?[\d.]+ ?(?:fl|oz|fz|ml)\b", re.IGNORECASE)
 _BIGGEST_CAN = 20  # fl oz
 
 
@@ -62,7 +63,9 @@ def parse_size(name: str) -> tuple[float, str] | None:
     if len(sizes) != 1 or not sizes[0][0]:
         return None
     amount, unit = sizes[0]
-    if pack := MULTIPACK.search(name):
+    if times := _TIMES.search(name):  # "4 x 250 ml"
+        amount *= int(times[1])
+    elif pack := MULTIPACK.search(name):
         if unit != "fl oz" or amount > _BIGGEST_CAN:
             return None
         amount *= int(pack[1] or pack[2])
