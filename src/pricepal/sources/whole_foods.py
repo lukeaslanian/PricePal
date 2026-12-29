@@ -1,105 +1,32 @@
-"""Download today's prices."""
+"""Whole Foods prices, from the store's own website."""
 
 from __future__ import annotations
 
-import json
 import re
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import date
 from html import unescape
-from http.client import HTTPException
 from typing import Any
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
 
 from pricepal.catalog import Catalog
-from pricepal.models import MULTIPACK, TJ, WF, Product, to_cents
+from pricepal.models import MULTIPACK, WF, Product, to_cents
+from pricepal.sources.download import (
+    WORKERS,
+    Progress,
+    UpdateError,
+    fetch_json,
+    fetch_text,
+    no_progress,
+)
 
-# Daily prices for every Trader Joe's, published at https://github.com/spencerrego/tjsprices-data
-TJ_DATA = "https://raw.githubusercontent.com/spencerrego/tjsprices-data/HEAD"
 WF_SITE = "https://www.wholefoodsmarket.com"
 
 _PAGE = 60  # The most Whole Foods returns at once.
-_WORKERS = 4  # Few enough to be polite.
 _MAX_PASSES = 4
 _ENOUGH = 0.98
 _MIN_COMPLETE = 0.9
-
-Progress = Callable[[int, int], None]
-
-
-class UpdateError(Exception):
-    """Prices couldn't be downloaded. Existing catalogs are left as they were."""
-
-
-def _fetch(url: str, attempts: int = 4) -> bytes:
-    request = Request(url, headers={"User-Agent": "grocery-price-compare/1.0"})
-    for attempt in range(attempts):
-        try:
-            with urlopen(request, timeout=30) as response:
-                return response.read()
-        except (OSError, HTTPException) as error:
-            refused = isinstance(error, HTTPError) and error.code < 500 and error.code != 429
-            if refused or attempt == attempts - 1:
-                raise UpdateError(f"Couldn't download {url}: {error}") from error
-            time.sleep(2**attempt)
-    raise AssertionError("unreachable")
-
-
-def _fetch_json(url: str) -> Any:
-    try:
-        return json.loads(_fetch(url))
-    except ValueError as error:
-        raise UpdateError(f"{url} didn't return the data PricePal expected.") from error
-
-
-# --- Trader Joe's ----------------------------------------------------------------------------
-
-
-def trader_joes_stores() -> dict[str, tuple[str, str]]:
-    """Return every store's name and address by its code."""
-    try:
-        return {
-            store["code"]: (re.sub(r"\s*\(\d+\)$", "", store["name"]), store["address"])
-            for store in _fetch_json(f"{TJ_DATA}/stores.json")
-        }
-    except (KeyError, TypeError) as error:
-        raise UpdateError("The Trader Joe's store list has changed format.") from error
-
-
-def download_trader_joes(code: str) -> Catalog:
-    stores = trader_joes_stores()
-    if code not in stores:
-        raise UpdateError(f"There's no Trader Joe's {code}. Find codes with 'pricepal stores'.")
-    names = _fetch_json(f"{TJ_DATA}/items.json")
-    prices = _fetch_json(f"{TJ_DATA}/stores/{code}.json")
-    try:
-        products = [
-            Product(
-                store=TJ,
-                sku=sku,
-                name=" ".join(names["items"][sku]["title"].split()),
-                size=names["items"][sku]["size"] or "",
-                cents=to_cents(str(price)),
-                in_stock=bool(in_stock),
-            )
-            for sku, price, in_stock, *_ in prices["items"]
-            # Prices of a cent or less are placeholders.
-            if sku in names["items"] and price and price > 0.01
-        ]
-        as_of = prices["fetchedAt"][:10]
-    except (ArithmeticError, KeyError, TypeError, ValueError) as error:
-        raise UpdateError("The Trader Joe's prices have changed format.") from error
-    if not products:
-        raise UpdateError(f"No prices are listed for Trader Joe's {code}.")
-    products.sort(key=lambda product: (product.name, product.sku))
-    return Catalog(TJ, code, stores[code][0], as_of, products)
-
-
-# --- Whole Foods -----------------------------------------------------------------------------
 
 
 def _find_whole_foods(slug: str) -> tuple[str, str]:
@@ -109,7 +36,7 @@ def _find_whole_foods(slug: str) -> tuple[str, str]:
             f"{slug!r} isn't a Whole Foods store. Use the last part of its page address: "
             f"for {WF_SITE}/stores/hstreet, that's hstreet."
         )
-    page = _fetch(f"{WF_SITE}/stores/{slug}").decode("utf-8", "replace")
+    page = fetch_text(f"{WF_SITE}/stores/{slug}")
     codes = set(re.findall(r'"storeCode":"(\d+)"', page))
     name = re.search(r'aplf-detail-store-name">([^<]+)<', page)
     if len(codes) != 1 or not name:
@@ -175,7 +102,7 @@ def _pack_count(slug: str, sku: str) -> int:
     names, "Chocolate Milk Box, 6ct 8oz". Each is followed by the ID of the product it's about.
     """
     try:
-        page = _fetch(f"{WF_SITE}/product/{slug}").decode("utf-8", "replace")
+        page = fetch_text(f"{WF_SITE}/product/{slug}")
     except UpdateError:
         return 1  # Worth knowing, but not worth failing the update over.
     for field in ("dimensionValue", "name", "veryShortName"):
@@ -186,7 +113,7 @@ def _pack_count(slug: str, sku: str) -> int:
     return 1
 
 
-def download_whole_foods(slug: str, progress: Progress = lambda done, total: None) -> Catalog:
+def download(slug: str, progress: Progress = no_progress) -> Catalog:
     """Fetch every product a store lists.
 
     The site shuffles products between requests, so going through its pages once misses some.
@@ -197,7 +124,7 @@ def download_whole_foods(slug: str, progress: Progress = lambda done, total: Non
     found: dict[str, dict[str, Any]] = {}
 
     def page(category: str, offset: int) -> dict[str, Any]:
-        return _fetch_json(
+        return fetch_json(
             f"{WF_SITE}/api/products/category/{category}"
             f"?leafCategory={category}&store={store_id}&limit={_PAGE}&offset={offset}"
         )
@@ -217,7 +144,7 @@ def download_whole_foods(slug: str, progress: Progress = lambda done, total: Non
         facets = page("all-products", 0)["facets"][0]["refinements"]
         counts = {facet["slug"]: facet["count"] for facet in facets}
         total = counts.pop("all-products")
-        with ThreadPoolExecutor(_WORKERS) as pool:
+        with ThreadPoolExecutor(WORKERS) as pool:
             for category, count in counts.items():
                 for seen in passes(category, count):
                     if seen >= count * _ENOUGH:
@@ -239,7 +166,7 @@ def download_whole_foods(slug: str, progress: Progress = lambda done, total: Non
 
     if not (products or unclear) or len(found) < total * _MIN_COMPLETE:
         raise UpdateError(f"Whole Foods lists {total:,} products but only {len(found):,} arrived.")
-    with ThreadPoolExecutor(_WORKERS) as pool:
+    with ThreadPoolExecutor(WORKERS) as pool:
         packs = pool.map(lambda item: _pack_count(item[1], item[0].sku), unclear)
         products += [replace(item[0], pack=n) for item, n in zip(unclear, packs, strict=True)]
     products.sort(key=lambda product: (product.name, product.sku))

@@ -3,12 +3,14 @@ from datetime import date
 import pytest
 
 from pricepal.catalog import BUNDLED, Catalog, CatalogError, load_catalog
-from pricepal.models import TJ, WF, Product
+from pricepal.models import HM, LD, TJ, WF, WG, Product
 
 SALE = Product(WF, "Kale", 400, sku="k", regular_cents=500, prime_cents=360, sale_ends="2030-01-05")
 
 
-@pytest.mark.parametrize(("store", "at_least"), [(TJ, 2000), (WF, 10_000)])
+@pytest.mark.parametrize(
+    ("store", "at_least"), [(TJ, 2000), (WF, 10_000), (LD, 3000), (WG, 1000), (HM, 4000)]
+)
 def test_bundled_prices_are_complete(store, at_least):
     catalog = Catalog.load(BUNDLED / f"{store.lower()}.json")
     assert len(catalog.products) >= at_least

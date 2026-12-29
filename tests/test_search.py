@@ -1,7 +1,7 @@
 import pytest
 
-from pricepal.models import TJ, WF, Product
-from pricepal.search import SearchIndex
+from pricepal.models import HM, LD, TJ, WF, Product
+from pricepal.search import SearchIndex, line_up
 
 
 def names(query, *products, **kwargs):
@@ -42,8 +42,8 @@ def test_every_important_word_must_match():
 
 
 @pytest.mark.parametrize("query", ["", "   ", "!!", "the", "zzzzqqq"])
-def test_queries_with_nothing_to_find(query, tj):
-    assert SearchIndex(tj.products).search(query) == []
+def test_queries_with_nothing_to_find(query, catalogs):
+    assert SearchIndex(catalogs[TJ].products).search(query) == []
 
 
 def test_like_brings_the_counterpart_to_the_top():
@@ -57,8 +57,8 @@ def test_like_brings_the_counterpart_to_the_top():
     assert shelf.search("peanut butter", like=like)[0].name.startswith("Organic Creamy")
 
 
-def test_limit(tj):
-    assert len(SearchIndex(tj.products).search("cheese", limit=3)) == 3
+def test_limit(catalogs):
+    assert len(SearchIndex(catalogs[TJ].products).search("cheese", limit=3)) == 3
 
 
 def test_brands_can_be_searched_and_the_house_brand_comes_first():
@@ -103,3 +103,77 @@ def test_size_does_not_outweigh_being_the_right_product():
     )
     like = Product(TJ, "Creamy Peanut Butter", 100, size="16 Oz")
     assert index.search("butter", like=like)[0].name == "Peanut Butter, 28 OZ"
+
+
+def test_the_everyday_kind_comes_first():
+    flours = ("Almond Flour", "Flour Tortillas", "Rice Flour", "Unbleached All-Purpose Flour")
+    assert names("flour", *flours)[0] == "Unbleached All-Purpose Flour"
+    assert names("almond flour", *flours)[0] == "Almond Flour"
+    # People mean the baking kind, but a bunch of flowers is still there to find.
+    flower = names("flower", *flours, "Flower Bouquet")
+    assert flower[0] == "Unbleached All-Purpose Flour"
+    assert "Flower Bouquet" in flower
+    butters = ("Almond Butter", "Peanut Butter", "Butter, Salted", "Cookie Butter")
+    assert names("butter", *butters)[0] == "Butter, Salted"
+    assert names("milk", "Oat Milk", "Organic Whole Milk", "Whole Milk")[0] == "Whole Milk"
+
+
+def test_only_unknown_words_are_taken_for_typos():
+    assert names("flour", "All-Purpose Flour", "Four Cheese Pizza") == ["All-Purpose Flour"]
+    assert names("flourr", "All-Purpose Flour") == ["All-Purpose Flour"]
+
+
+def test_a_size_in_the_search_is_not_part_of_the_name():
+    index = SearchIndex([Product(TJ, "Ground Beef", 100, size=size) for size in ("1 lb", "2 lb")])
+    assert [p.size for p in index.search("2 lb ground beef")] == ["2 lb", "1 lb"]
+
+
+def test_describing_words_can_come_after_the_name():
+    found = names("unsalted butter", "Irish Unsalted Butter", "Sweet Cream Butter, Unsalted")
+    assert found[0] == "Irish Unsalted Butter"
+    assert names("unsalted butter", "Butter, Unsalted", "Irish Unsalted Butter")[0][:6] == "Butter"
+    assert names("chocolate milk", "Milk Chocolate", "Chocolate Milk")[0] == "Chocolate Milk"
+
+
+def shelves(**names):
+    return {
+        store: SearchIndex([Product(store, name, 100, size="8 oz") for name in each])
+        for store, each in names.items()
+    }
+
+
+def lined_up(query, indexes, **kwargs):
+    rows = line_up(indexes, query, **kwargs)
+    return [{store: product.name for store, product in row.items()} for row in rows]
+
+
+def test_the_same_thing_shares_a_row():
+    indexes = shelves(
+        TJ=["Salted Butter", "Peanut Butter Creamy"],
+        WF=["Irish Butter", "Creamy Peanut Butter", "Butter, Salted"],
+        LD=["100% Irish butter", "Salted butter"],
+    )
+    assert lined_up("butter", indexes) == [
+        {TJ: "Salted Butter", WF: "Butter, Salted", LD: "Salted butter"},
+        {WF: "Irish Butter", LD: "100% Irish butter"},
+        {TJ: "Peanut Butter Creamy", WF: "Creamy Peanut Butter"},
+    ]
+    assert lined_up("irish butter", indexes)[0] == {WF: "Irish Butter", LD: "100% Irish butter"}
+    assert lined_up("zzzz", indexes) == []
+
+
+def test_a_list_only_takes_the_thing_itself():
+    indexes = shelves(TJ=["Peanut Butter"], WF=["Peanut Butter"], HM=["Peanut Butter Cookies"])
+    assert HM in {store for row in lined_up("peanut butter", indexes) for store in row}
+    assert lined_up("peanut butter", indexes, sure=True) == [
+        {TJ: "Peanut Butter", WF: "Peanut Butter"}
+    ]
+
+
+@pytest.mark.parametrize("query", ["flour", "eggs", "whole milk", "black beans", "olive oil"])
+def test_staples_line_up_across_the_real_stores(query, catalogs):
+    indexes = {store: SearchIndex(catalogs[store].products) for store in (TJ, WF, LD)}
+    [row] = line_up(indexes, query, rows=1, sure=True)
+    assert set(row) == {TJ, WF, LD}
+    units = {product.amount[1] for product in row.values()}
+    assert len(units) == 1

@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pricepal"
-version = "1.0.0"
-description = "Compare Trader Joe's and Whole Foods grocery prices in your terminal"
+version = "2.0.0"
+description = "Find the cheapest store for your shopping list, in your terminal"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Luke Aslanian" }]
-keywords = ["groceries", "prices", "tui", "trader-joes", "whole-foods"]
+keywords = ["groceries", "prices", "tui", "shopping-list", "trader-joes", "whole-foods", "lidl", "wegmans", "h-mart"]
 dependencies = [
     "platformdirs>=4",
     "rapidfuzz>=3.9",

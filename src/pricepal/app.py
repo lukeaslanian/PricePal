@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import datetime
+from dataclasses import replace
+from datetime import date, datetime
 from pathlib import Path
 
 from rich.text import Text
@@ -11,110 +12,308 @@ from textual import on
 from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.screen import Screen
-from textual.widgets import DataTable, Footer, Header, Input, Static
+from textual.screen import ModalScreen, Screen
+from textual.widgets import Button, DataTable, Footer, Header, Input, Select, Static, TextArea
 
-from pricepal.basket import Basket, Line
-from pricepal.catalog import Catalog
-from pricepal.models import STORE_NAMES, TJ, WF, Product, money
-from pricepal.search import SearchIndex
+from pricepal import shopping_list
+from pricepal.basket import Basket, Line, Plan, line_from, match
+from pricepal.catalog import USER_DATA, Catalog, load_history
+from pricepal.models import STORE_NAMES, Product, money
+from pricepal.search import ORGANIC, STORE_BRAND, SearchIndex, line_up
 
-HINT = "Type an item, then press Enter to choose a match at each store."
+HINT = "Type an item and press Enter, or press Ctrl+L to start from a whole shopping list."
+TRIPS = (0, 300, 500, 1000, 2000)
+_LOOSE = {"produce", "meat", "seafood"}  # Whole Foods' labels for things without a brand.
+
+
+def _name(product: Product) -> str:
+    brand = product.brand if product.brand.lower() not in _LOOSE else ""
+    return f"{product.full_name} · {brand}" if brand else product.full_name
 
 
 class ResultsTable(DataTable):
-    """Search matches from one store."""
+    """Matches for the search. Each row is the same thing at every store that sells it."""
 
-    BINDINGS = [
-        Binding("enter", "select_cursor", "Choose"),
-        Binding("s", "app.skip_store", "Skip store"),
-    ]
+    BINDINGS = [Binding("enter", "select_cursor", "Add to basket")]
 
-    def __init__(self, store: str) -> None:
-        super().__init__(id=store.lower(), cursor_type="row", zebra_stripes=True)
-        self.store = store
-        self.products: list[Product] = []
+    def __init__(self, stores: list[str]) -> None:
+        super().__init__(id="results", cursor_type="row", zebra_stripes=True)
+        self.stores = stores
+        self.found: list[dict[str, Product]] = []
 
-    def on_mount(self) -> None:
-        self.add_column("Price", key="price", width=8)
-        self.add_column("Per unit", key="unit", width=11)
-        self.add_column("Product", key="product")
+    def show(self, found: list[dict[str, Product]], prime: bool, notes: dict[str, str]) -> None:
+        row, same = self.cursor_row, found == self.found
+        self.found = found
+        self.clear(columns=True)
+        # Share the width out, but leave the names room to be read.
+        width = max(20, (self.size.width - 1) // max(1, len(self.stores)) - 2)
+        for store in self.stores:
+            self.add_column(STORE_NAMES[store], width=width)
+        for each in found:
+            cells = [self._cell(each.get(store), prime, notes, width) for store in self.stores]
+            self.add_row(*cells, height=3)
+        if same:
+            self.move_cursor(row=row)
 
-    def show(self, products: list[Product], prime: bool) -> None:
-        self.products = products
-        self.clear()
-        for product in products:
-            name = Text(product.full_name)
-            if product.brand and product.brand.lower() not in {"produce", "meat", "seafood"}:
-                name.append(f"  {product.brand}", style="dim")
-            if not product.in_stock:
-                name.append(" (out of stock)", style="dim")
-            self.add_row(
-                Text(product.price_text(prime), justify="right"),
-                Text(product.unit_price_text(prime), justify="right"),
-                name,
-            )
+    @staticmethod
+    def _cell(product: Product | None, prime: bool, notes: dict[str, str], width: int) -> Text:
+        if product is None:
+            return Text("–", style="dim")
+        text = Text(product.price_text(prime), style="bold")
+        if unit_price := product.unit_price_text(prime):
+            text.append(f"  {unit_price}", style="not bold dim")
+        if (product.store, product.sku) in notes:
+            text.append(" ↓", style="green")
+        name = _name(product)
+        room = width * 2 - 4
+        text.append("\n" + (name if len(name) <= room else name[: room - 1] + "…"), "not bold")
+        return text
 
     @property
-    def highlighted(self) -> Product | None:
-        return self.products[self.cursor_row] if self.products else None
+    def highlighted(self) -> dict[str, Product]:
+        return self.found[self.cursor_row] if self.found else {}
 
 
 class BasketTable(DataTable):
     BINDINGS = [
         Binding("plus,equals_sign", "app.quantity(1)", "More", key_display="+"),
         Binding("minus", "app.quantity(-1)", "Fewer", key_display="-"),
+        Binding("enter,c", "app.change_line", "Change", key_display="c"),
         Binding("d,delete", "app.remove_line", "Remove", key_display="d"),
         Binding("u", "app.undo", "Undo"),
     ]
 
 
+class Dialog(ModalScreen):
+    BINDINGS = [Binding("escape", "dismiss_nothing", "Close")]
+    CSS = """
+    Dialog { align: center middle; }
+    Dialog > Vertical {
+        width: 90%; max-width: 100; height: 90%; max-height: 34;
+        border: round $accent; background: $surface; padding: 0 1;
+    }
+    Dialog .hint { color: $text-muted; }
+    Dialog Horizontal { height: 3; }
+    Dialog Horizontal > * { width: 1fr; }
+    Dialog Horizontal > Button { width: auto; margin-left: 1; }
+    Dialog TextArea, Dialog DataTable { height: 1fr; }
+    """
+
+    def action_dismiss_nothing(self) -> None:
+        self.dismiss(None)
+
+
+class ListDialog(Dialog):
+    """Type or paste a shopping list, or open a saved one."""
+
+    BINDINGS = [Binding("ctrl+s", "use", "Use list", priority=True)]
+
+    def __init__(self, text: str, folder: Path) -> None:
+        super().__init__()
+        self.text = text
+        self.folder = folder
+
+    def compose(self) -> ComposeResult:
+        with Vertical() as box:
+            box.border_title = "Shopping list"
+            yield Static(
+                "One item per line, such as: 2 whole milk, butter \\[Kerrygold], kale \\[organic] "
+                "or rice \\[store brand].",
+                classes="hint",
+            )
+            yield TextArea(self.text, id="list")
+            names = sorted(path.stem for path in self.folder.glob("*.txt"))
+            with Horizontal():
+                yield Select([(name, name) for name in names], prompt="Open a saved list")
+                yield Input(placeholder="Name to save it as", id="list-name")
+            with Horizontal():
+                yield Static("Ctrl+S compares the list at every store.", classes="hint")
+                yield Button("Compare", variant="primary", id="use")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one(TextArea).focus()
+
+    @on(Select.Changed)
+    def open_list(self, event: Select.Changed) -> None:
+        if not isinstance(event.value, str):
+            return
+        try:
+            text = (self.folder / f"{event.value}.txt").read_text(encoding="utf-8")
+        except OSError as error:
+            self.notify(f"Couldn't open the list: {error}", severity="error", markup=False)
+            return
+        self.query_one(TextArea).text = text
+        self.query_one("#list-name", Input).value = event.value
+
+    @on(Button.Pressed, "#use")
+    def action_use(self) -> None:
+        text = self.query_one(TextArea).text
+        name = self.query_one("#list-name", Input).value.strip()
+        if name:
+            if name.startswith(".") or any(c in name for c in '/\\:*?"<>|'):
+                self.notify("That name has characters a file can't use.", severity="error")
+                return
+            try:
+                self.folder.mkdir(parents=True, exist_ok=True)
+                (self.folder / f"{name}.txt").write_text(text, encoding="utf-8")
+            except OSError as error:
+                self.notify(f"Couldn't save the list: {error}", severity="error", markup=False)
+                return
+        self.dismiss(text)
+
+
+class ChangeDialog(Dialog):
+    """Swap one line's products, or say which version to match."""
+
+    BINDINGS = [Binding("ctrl+s", "done", "Done", priority=True)]
+
+    def __init__(self, line: Line, indexes: dict[str, SearchIndex], prime: bool) -> None:
+        super().__init__()
+        self.line = line
+        self.indexes = indexes
+        self.prime = prime
+        self.choices: list[Product] = []
+
+    def compose(self) -> ComposeResult:
+        with Vertical() as box:
+            box.border_title = f"Change {self.line.label}"
+            yield Static(
+                "Match any version, only store brands, only organic, or type an exact brand.",
+                classes="hint",
+            )
+            with Horizontal():
+                kinds = [("Store brand", STORE_BRAND), ("Organic", ORGANIC)]
+                known = self.line.prefer in (STORE_BRAND, ORGANIC)
+                yield Select(
+                    kinds,
+                    prompt="Any version",
+                    value=self.line.prefer if known else Select.NULL,
+                )
+                yield Input(
+                    "" if known else self.line.prefer, placeholder="Exact brand", id="brand"
+                )
+            yield DataTable(cursor_type="row", zebra_stripes=True, id="choices")
+            with Horizontal():
+                yield Static("Enter picks a product. ✓ marks the current ones.", classes="hint")
+                yield Button("Done", variant="primary", id="done")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        table = self.query_one(DataTable)
+        for label in ("", "Store", "Price", "Per unit", "Product"):
+            table.add_column(label)
+        self._refresh()
+        table.focus()
+
+    def _refresh(self, row: int = 0) -> None:
+        table = self.query_one(DataTable)
+        table.clear()
+        self.choices = []
+        for store, index in self.indexes.items():
+            others = [p for s, p in self.line.products.items() if s != store]
+            current = self.line.products.get(store)
+            found = index.search(self.line.label, others[0] if others else None, 12)
+            if current and current not in found:
+                found.insert(0, current)
+            for product in found:
+                self.choices.append(product)
+                table.add_row(
+                    "✓" if product == current else "",
+                    STORE_NAMES[store],
+                    Text(product.price_text(self.prime), justify="right"),
+                    Text(product.unit_price_text(self.prime), justify="right"),
+                    Text(_name(product)),
+                )
+        table.move_cursor(row=row)
+
+    @on(Select.Changed)
+    @on(Input.Submitted)
+    def prefer(self, event: Select.Changed | Input.Submitted) -> None:
+        chosen = event.value if isinstance(event.value, str) else ""
+        if isinstance(event, Select.Changed):
+            if chosen:
+                self.query_one(Input).value = ""
+            elif self.query_one(Input).value:
+                return  # Cleared to make way for a brand.
+        elif chosen:
+            self.query_one(Select).value = Select.NULL
+        if chosen != self.line.prefer:
+            # A new preference replaces what was picked under the old one.
+            line = replace(self.line, prefer=chosen.strip(), picked=frozenset())
+            self.line = match(line, self.indexes)
+            if not self.line.products:
+                self.notify("No store has that version.", severity="warning")
+            self._refresh()
+
+    @on(DataTable.RowSelected)
+    def pick(self, event: DataTable.RowSelected) -> None:
+        product = self.choices[event.cursor_row]
+        products = dict(self.line.products)
+        if products.get(product.store) == product:  # Choosing it again leaves the store out.
+            del products[product.store]
+        else:
+            products[product.store] = product
+        self.line = replace(self.line, products=products, picked=self.line.picked | {product.store})
+        self._refresh(event.cursor_row)
+
+    @on(Button.Pressed, "#done")
+    def action_done(self) -> None:
+        self.dismiss(self.line)
+
+
 class PricePalApp(App[None]):
     TITLE = "PricePal"
-    HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (70, "-wide")]
     VERTICAL_BREAKPOINTS = [(0, "-short"), (32, "-tall")]
     CSS = """
     #search { margin: 0 1; }
     .-short #search { border: none; height: 1; }
     .-short Header { display: none; }
-    #results { height: 1fr; min-height: 5; }
-    .-narrow #results { layout: vertical; }
-    .panel { width: 1fr; height: 1fr; border: round $surface-lighten-2; padding: 0 1; }
+    .panel { height: 1fr; min-height: 5; border: round $surface-lighten-2; padding: 0 1; }
     .panel { border-title-color: $text; border-subtitle-color: $text-muted; }
     .panel:focus-within { border: round $accent; }
-    .panel DataTable { height: 1fr; background: transparent; overflow-x: hidden; }
-    .panel DataTable { scrollbar-size-vertical: 1; }
+    .panel DataTable { height: 1fr; background: transparent; scrollbar-size-vertical: 1; }
     #detail { height: 1; margin: 0 2; color: $text-muted; }
-    #basket-panel { height: 1fr; min-height: 5; }
-    #summary { height: auto; margin: 0 2; }
+    #summary { height: auto; max-height: 5; margin: 0 2; }
     """
     BINDINGS = [
         Binding("escape", "new_search", "Search"),
+        Binding("ctrl+l", "shopping_list", "List", priority=True),
         Binding("ctrl+b", "focus_basket", "Basket"),
-        Binding("f2", "toggle_prime", "Prime prices"),
-        Binding("f4", "export", "Export CSV"),
+        Binding("f2", "toggle_prime", "Prime"),
+        Binding("f3", "next_trip", "Trip cost"),
+        Binding("f4", "export", "Export"),
         Binding("ctrl+q", "quit", "Quit"),
     ]
 
-    def __init__(self, *, tj: Catalog, wf: Catalog, prime: bool, basket_path: Path) -> None:
+    def __init__(
+        self, *, catalogs: dict[str, Catalog], prime: bool, trip: int, basket_path: Path
+    ) -> None:
         super().__init__()
-        self.catalogs = {TJ: tj, WF: wf}
-        self.indexes = {TJ: SearchIndex(tj.products), WF: SearchIndex(wf.products)}
+        self.catalogs = catalogs
+        self.stores = list(catalogs)
+        self.indexes = {s: SearchIndex(catalog.products) for s, catalog in catalogs.items()}
         self.prime = prime
+        self.trip = trip
         self.basket_path = basket_path
         self.basket = Basket()
-        self.chosen_tj: Product | None = None
         self.undo_stack: list[list[Line]] = []
+        self.bargains: dict[tuple[str, str], str] = {}
+        for store, catalog in catalogs.items():
+            history = load_history(catalog)
+            for product in catalog.products:
+                if product.sku in history.prices and (
+                    note := history.bargain(product, date.today())
+                ):
+                    self.bargains[store, product.sku] = note
 
     # --- Layout ------------------------------------------------------------------------------
 
     def compose(self) -> ComposeResult:
         yield Header()
-        yield Input(placeholder="What are you shopping for? Try carrots", id="search")
-        with Horizontal(id="results"):
-            for store in (TJ, WF):
-                with Vertical(classes="panel", id=f"{store.lower()}-panel"):
-                    yield ResultsTable(store)
+        yield Input(placeholder="What are you shopping for? Try flour", id="search")
+        with Vertical(classes="panel", id="results-panel"):
+            yield ResultsTable(self.stores)
         yield Static(HINT, id="detail", markup=False)
         with Vertical(classes="panel", id="basket-panel"):
             yield BasketTable(id="basket", cursor_type="row", zebra_stripes=True)
@@ -123,17 +322,27 @@ class PricePalApp(App[None]):
 
     def on_mount(self) -> None:
         self.query_one("#basket-panel").border_title = "Basket"
+        dates = {catalog.as_of for catalog in self.catalogs.values()}
+        panel = self.query_one("#results-panel")
+        panel.border_title = "The same thing at each store"
+        panel.border_subtitle = f"prices from {min(dates)}" if dates else ""
         table = self.query_one(BasketTable)
-        for label in ("Qty", "Item", "Cheaper", "Trader Joe's", "Whole Foods"):
+        for label in ("Qty", "Item", *(STORE_NAMES[store] for store in self.stores)):
             table.add_column(label)
         self._load_basket()
         self._refresh_titles()
         self._refresh_basket()
-        self.query_one(Input).focus()
+        self.query_one("#search", Input).focus()
+
+    def on_resize(self) -> None:
+        self.call_after_refresh(self._refresh_results)
 
     def get_system_commands(self, screen: Screen) -> Iterable[SystemCommand]:
         yield from super().get_system_commands(screen)
         yield SystemCommand("Empty basket", "Remove every line (undo with u)", self.action_empty)
+        yield SystemCommand(
+            "Copy a link to this list", "Opens it in the web app", self.action_share
+        )
 
     # --- Basket storage ----------------------------------------------------------------------
 
@@ -160,7 +369,7 @@ class PricePalApp(App[None]):
             self.notify(f"Couldn't save the basket: {error}", severity="error", markup=False)
 
     def _reprice(self) -> None:
-        gone = sum(self.basket.reprice(catalog.products) for catalog in self.catalogs.values())
+        gone = sum(self.basket.reprice(s, c.products) for s, c in self.catalogs.items())
         if gone:
             self.notify(
                 f"Basket products no longer listed, so keeping their old price: {gone}",
@@ -181,181 +390,190 @@ class PricePalApp(App[None]):
 
     def _refresh_titles(self) -> None:
         self.sub_title = "Prime prices" if self.prime else "Regular prices"
-        for store, catalog in self.catalogs.items():
-            panel = self.query_one(f"#{store.lower()}-panel")
-            panel.border_title = catalog.title
-            panel.border_subtitle = f"prices from {catalog.as_of}"
 
     def _refresh_results(self) -> None:
-        query = self.query_one(Input).value
-        for table in self.query(ResultsTable):
-            like = self.chosen_tj if table.store == WF else None
-            table.show(self.indexes[table.store].search(query, like=like), self.prime)
+        query = self.query_one("#search", Input).value
+        found = line_up(self.indexes, query)
+        self.query_one(ResultsTable).show(found, self.prime, self.bargains)
         self._refresh_detail()
 
     def _refresh_detail(self) -> None:
         detail = self.query_one("#detail", Static)
         focused = self.focused
         if isinstance(focused, BasketTable) and self.basket.lines:
-            # Narrow terminals cut off the basket's last columns, so spell the line out here.
             line = self.basket.lines[focused.cursor_row]
+            chosen = line.cheapest(self.stores, self.prime)
+            if not chosen:
+                detail.update(f"No store has {line.label}. Press c to change it.")
+                return
+            store = chosen[1]
+            packs = line.packs(store) * line.quantity
             detail.update(
-                "  ·  ".join(self._describe(product) for product in (line.tj, line.wf) if product)
+                f"Cheapest at {STORE_NAMES[store]}: {packs} × "
+                + self._describe(line.products[store])
             )
             return
-        product = focused.highlighted if isinstance(focused, ResultsTable) else None
-        if product is None:
-            query = self.query_one(Input).value.strip()
-            found = any(table.products for table in self.query(ResultsTable))
-            detail.update(f"Nothing matches '{query}'." if query and not found else HINT)
+        query = self.query_one("#search", Input).value.strip()
+        row = self.query_one(ResultsTable).highlighted
+        if not row:
+            detail.update(f"Nothing matches '{query}'." if query else HINT)
             return
-        parts = [f"{product.price_text(self.prime)}  {product.full_name}"]
-        if product.brand:
-            parts.append(product.brand)
+        notes = [
+            f"{STORE_NAMES[s]}: {note}"
+            for s, p in row.items()
+            if (note := self.bargains.get((s, p.sku)))
+        ]
+        sales = [
+            f"{STORE_NAMES[s]}: on sale, was {money(p.regular_cents)}"
+            for s, p in row.items()
+            if p.regular_cents and p.regular_cents > p.cents
+        ]
+        detail.update("  ·  ".join(notes + sales) or "Enter adds this row to your basket.")
+
+    def _describe(self, product: Product) -> str:
+        parts = [product.price_text(self.prime), _name(product)]
         if unit_price := product.unit_price_text(self.prime):
             parts.append(unit_price)
-        if product.regular_cents and product.regular_cents > product.cents:
-            parts.append(f"on sale, was {money(product.regular_cents)}")
-        if product.prime_cents and not self.prime:
-            parts.append(f"{money(product.prime_cents)} with Prime")
-        detail.update("  ·  ".join(parts))
+        if note := self.bargains.get((product.store, product.sku)):
+            parts.append(note)
+        return "  ·  ".join(parts)
 
     def _refresh_basket(self, cursor: int | None = None) -> None:
         table = self.query_one(BasketTable)
         row = table.cursor_row if cursor is None else cursor
         table.clear()
         for line in self.basket.lines:
-            table.add_row(
-                Text(str(line.quantity), justify="right"),
-                Text(line.label),
-                self._cheaper_cell(line),
-                self._product_cell(line.tj, line.tj_total()),
-                self._product_cell(line.wf, line.wf_total(self.prime)),
-            )
+            cheapest = line.cheapest(self.stores, self.prime)
+            cells = []
+            for store in self.stores:
+                total = line.total(store, self.prime)
+                if total is None:
+                    cells.append(Text("–", style="dim", justify="right"))
+                    continue
+                best = cheapest is not None and total == cheapest[0]
+                style = "bold green" if best else ""
+                cells.append(Text(money(total), style=style, justify="right"))
+            label = Text(line.label)
+            if line.prefer:
+                label.append(f" ({line.prefer})", style="dim")
+            table.add_row(Text(str(line.quantity), justify="right"), label, *cells)
         if self.basket.lines:
             table.move_cursor(row=max(0, min(row, len(self.basket.lines) - 1)))
         self.query_one("#summary", Static).update(self._summary())
         self._refresh_detail()
 
-    def _product_cell(self, product: Product | None, total: int | None) -> Text:
-        if product is None or total is None:
-            return Text("not chosen", style="dim")
-        name = product.full_name
-        if len(name) > 34:
-            name = name[:33] + "…"
-        rate = f" ({product.price_text(self.prime)})" if product.per_lb else ""
-        return Text(f"{money(total)}{rate}  {name}")
-
-    def _describe(self, product: Product) -> str:
-        unit_price = product.unit_price_text(self.prime)
-        price = product.price_text(self.prime) + (f" ({unit_price})" if unit_price else "")
-        return f"{product.store} {price} {product.full_name}"
-
-    def _cheaper_cell(self, line: Line) -> Text:
-        difference = line.difference(self.prime)
-        if difference is None:
-            return Text("-", style="dim")
-        if difference == 0:
-            return Text("Same")
-        store = TJ if difference > 0 else WF
-        return Text(f"{store} by {money(abs(difference))}", style="bold")
-
     def _summary(self) -> Text:
         if not self.basket.lines:
             return Text("Your basket is empty.", style="dim")
-        summary = self.basket.summary(self.prime)
+        count = len(self.basket.lines)
+        advice = self.basket.advice(self.stores, self.prime, self.trip)
+        if advice.best is None:
+            return Text("No store has anything in this basket.")
+
+        def describe(plan: Plan) -> str:
+            names = " + ".join(STORE_NAMES[store] for store in plan.stores)
+            missing = f" (missing {plan.missing} of {count})" if plan.missing else ""
+            return f"{names} {money(plan.cents)}{missing}"
+
         text = Text()
-        if summary.compared:
-            text.append(f"Trader Joe's {money(summary.tj)}   Whole Foods {money(summary.wf)}   ")
-            if summary.cheaper:
-                gap = abs(summary.tj - summary.wf)
-                text.append(f"{STORE_NAMES[summary.cheaper]} is {money(gap)} cheaper", style="bold")
-            else:
-                text.append("Both stores cost the same", style="bold")
-            if summary.split < min(summary.tj, summary.wf):
-                text.append(f"   Best of both {money(summary.split)}")
-        else:
-            text.append("Nothing to compare yet. Choose a product at both stores.")
-        notes = []
-        one_store = len(self.basket.lines) - summary.compared
-        if one_store:
-            cost = money(summary.tj_only + summary.wf_only)
-            notes.append(f"{one_store} at one store only, not in the totals ({cost})")
-        if any(line.wf and line.wf.per_lb for line in self.basket.lines):
-            notes.append("/lb items: set Qty to pounds")
-        if notes:
-            text.append("\n" + "  ·  ".join(notes), style="dim")
+        text.append(f"Go to {describe(advice.best)}", style="bold")
+        text.append(f"\nOne store: {'  ·  '.join(map(describe, advice.singles))}")
+        more = [
+            f"{label}: {describe(plan)}"
+            for label, plan in (("Best two", advice.pair), ("Best three", advice.trio))
+            if plan
+        ]
+        text.append("\n" + "   ".join([*more, f"Another stop must save {money(self.trip)} (F3)"]))
         return text
 
-    # --- Searching and choosing --------------------------------------------------------------
+    # --- Searching and adding ----------------------------------------------------------------
 
     @on(Input.Changed, "#search")
     def search_changed(self) -> None:
-        self.chosen_tj = None
         self._refresh_results()
 
     @on(Input.Submitted, "#search")
     def search_submitted(self) -> None:
-        self.chosen_tj = None
-        self._refresh_results()
-        for table in self.query(ResultsTable):
-            if table.products:
-                table.focus()
-                return
+        table = self.query_one(ResultsTable)
+        if table.found:
+            table.focus()
 
     @on(DataTable.RowHighlighted)
     def row_highlighted(self) -> None:
-        self._refresh_detail()
+        if len(self.screen_stack) == 1:
+            self._refresh_detail()
 
     def on_descendant_focus(self) -> None:
-        self._refresh_detail()
+        if len(self.screen_stack) == 1:
+            self._refresh_detail()
 
-    @on(DataTable.RowSelected, "#tj, #wf")
-    def product_chosen(self, event: DataTable.RowSelected) -> None:
-        table = event.data_table
-        assert isinstance(table, ResultsTable)
-        self._choose(table.store, table.highlighted)
-
-    def action_skip_store(self) -> None:
-        if isinstance(self.focused, ResultsTable):
-            self._choose(self.focused.store, None)
-
-    def _choose(self, store: str, product: Product | None) -> None:
-        wf_table = self.query_one("#wf", ResultsTable)
-        if store == TJ:
-            self.chosen_tj = product
-            query = self.query_one(Input).value
-            wf_table.show(self.indexes[WF].search(query, like=product), self.prime)
-            if wf_table.products:
-                wf_table.focus()
-                return
-            product = None
-
-        if self.chosen_tj is None and product is None:
-            self.notify("Skipped at both stores, so nothing was added.")
-        else:
-            line = Line(self.query_one(Input).value.strip(), self.chosen_tj, product)
-            self._change_basket([*self.basket.lines, line], cursor=len(self.basket.lines))
-            self.notify(f"Added {line.label}", timeout=2, markup=False)
+    @on(DataTable.RowSelected, "#results")
+    def add_row(self) -> None:
+        row = self.query_one(ResultsTable).highlighted
+        if not row:
+            return
+        label = self.query_one("#search", Input).value.strip()
+        line = line_from(label, row, self.indexes)
+        self._change_basket([*self.basket.lines, line], cursor=len(self.basket.lines))
+        self.notify(f"Added {label}", timeout=2, markup=False)
         self.action_new_search()
 
     def action_new_search(self) -> None:
-        search = self.query_one(Input)
-        self.chosen_tj = None
+        search = self.query_one("#search", Input)
         search.value = ""
         search.focus()
+
+    # --- Shopping lists ----------------------------------------------------------------------
+
+    def action_shopping_list(self) -> None:
+        if len(self.screen_stack) > 1:
+            return
+
+        def use(text: str | None) -> None:
+            if text is None:
+                return
+            products = {store: catalog.products for store, catalog in self.catalogs.items()}
+            lines = shopping_list.to_lines(shopping_list.parse(text), self.indexes, products)
+            self._change_basket(lines, cursor=0)
+            self.action_focus_basket()
+
+        text = shopping_list.write(self.basket.lines)
+        self.push_screen(ListDialog(text, USER_DATA / "lists"), use)
+
+    def action_share(self) -> None:
+        if not self.basket.lines:
+            self.notify("Your basket is empty, so there is nothing to share.")
+            return
+        self.copy_to_clipboard(shopping_list.share_link(self.basket.lines))
+        self.notify("Copied a link that opens this list in the web app.")
 
     # --- Editing the basket ------------------------------------------------------------------
 
     def action_focus_basket(self) -> None:
         self.query_one(BasketTable).focus()
 
+    def _edit(self, change: Line) -> None:
+        row = self.query_one(BasketTable).cursor_row
+        if change != self.basket.lines[row]:
+            lines = list(self.basket.lines)
+            lines[row] = change
+            self._change_basket(lines)
+
     def action_quantity(self, change: int) -> None:
         if self.basket.lines:
-            edited = Basket(list(self.basket.lines))
-            edited.change_quantity(self.query_one(BasketTable).cursor_row, change)
-            if edited.lines != self.basket.lines:
-                self._change_basket(edited.lines)
+            line = self.basket.lines[self.query_one(BasketTable).cursor_row]
+            self._edit(replace(line, quantity=max(1, line.quantity + change)))
+
+    def action_change_line(self) -> None:
+        if not self.basket.lines or len(self.screen_stack) > 1:
+            return
+
+        def done(line: Line | None) -> None:
+            if line:
+                self._edit(line)
+
+        line = self.basket.lines[self.query_one(BasketTable).cursor_row]
+        self.push_screen(ChangeDialog(line, self.indexes, self.prime), done)
 
     def action_remove_line(self) -> None:
         if self.basket.lines:
@@ -377,14 +595,11 @@ class PricePalApp(App[None]):
     def action_toggle_prime(self) -> None:
         self.prime = not self.prime
         self._refresh_titles()
-        self._redraw_prices()
-
-    def _redraw_prices(self) -> None:
-        """Redraw everything without losing the place in a half-finished choice."""
-        rows = {table: table.cursor_row for table in self.query(ResultsTable)}
         self._refresh_results()
-        for table, row in rows.items():
-            table.move_cursor(row=row)
+        self._refresh_basket()
+
+    def action_next_trip(self) -> None:
+        self.trip = next((amount for amount in TRIPS if amount > self.trip), TRIPS[0])
         self._refresh_basket()
 
     def action_export(self) -> None:
@@ -393,7 +608,7 @@ class PricePalApp(App[None]):
             return
         path = Path.cwd() / f"pricepal-basket-{datetime.now():%Y-%m-%d-%H%M%S}.csv"
         try:
-            self.basket.export_csv(path, self.prime)
+            self.basket.export_csv(path, self.stores, self.prime)
         except OSError as error:
             self.notify(f"Couldn't export: {error}", severity="error", markup=False)
             return

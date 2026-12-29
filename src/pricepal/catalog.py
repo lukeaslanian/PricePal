@@ -11,6 +11,7 @@ from pathlib import Path
 
 from platformdirs import user_data_path
 
+from pricepal.history import History
 from pricepal.models import STORE_NAMES, Product
 
 BUNDLED = Path(str(files("pricepal") / "data"))
@@ -24,7 +25,7 @@ class CatalogError(Exception):
 
 @dataclass(frozen=True)
 class Catalog:
-    store: str  # TJ or WF
+    store: str  # One of STORE_NAMES
     location_id: str
     location: str
     as_of: str  # YYYY-MM-DD
@@ -84,9 +85,42 @@ def end_sales(products: list[Product], today: date) -> list[Product]:
     ]
 
 
+def _folder(store: str) -> Path:
+    """Where a store's prices are: downloaded ones if there are any, or the ones shipped."""
+    return USER_DATA if (USER_DATA / f"{store.lower()}.json").exists() else BUNDLED
+
+
 def load_catalog(store: str, today: date | None = None) -> Catalog:
     """Load the downloaded catalog if there is one, otherwise the one shipped with PricePal."""
-    name = f"{store.lower()}.json"
-    path = USER_DATA / name if (USER_DATA / name).exists() else BUNDLED / name
-    catalog = Catalog.load(path)
+    catalog = Catalog.load(_folder(store) / f"{store.lower()}.json")
     return replace(catalog, products=end_sales(catalog.products, today or date.today()))
+
+
+def load_catalogs() -> dict[str, Catalog]:
+    """Load every store that has prices."""
+    return {
+        store: load_catalog(store)
+        for store in STORE_NAMES
+        if (_folder(store) / f"{store.lower()}.json").exists()
+    }
+
+
+def load_history(catalog: Catalog) -> History:
+    path = _folder(catalog.store) / "history" / f"{catalog.store.lower()}.json"
+    return History.load(path, since=catalog.as_of)
+
+
+def save_update(new: Catalog, old: Catalog | None, folder: Path) -> None:
+    """Save new prices, adding any changes to the price history."""
+    path = folder / "history" / f"{new.store.lower()}.json"
+    if old and old.location_id == new.location_id:
+        history = load_history(old)
+        if new.as_of > history.since:
+            history.record(old.products, new.products, new.as_of)
+    else:  # Another location's prices say nothing about this one's.
+        history = History(since=new.as_of)
+    history.save(path)
+    new.save(folder)
+    # The web app reads this to know which stores there are.
+    stores = [store for store in STORE_NAMES if (folder / f"{store.lower()}.json").exists()]
+    (folder / "stores.json").write_text(json.dumps(stores) + "\n", encoding="utf-8")

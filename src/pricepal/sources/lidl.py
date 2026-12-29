@@ -1,0 +1,130 @@
+"""Lidl prices, from the grocery aisles of lidl.com.
+
+These are the prices the website shows before you pick a store. A few items differ by store.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from html import unescape
+from string import capwords
+from typing import Any
+
+from pricepal.catalog import Catalog
+from pricepal.models import LD, Product, to_cents
+from pricepal.sources.download import WORKERS, Progress, UpdateError, fetch_text, no_progress
+
+SITE = "https://www.lidl.com"
+AISLES = (
+    "alcohol/h10096268",
+    "baby-kids/h10096283",
+    "bakery/h10096086",
+    "cereal-spreads/h10096153",
+    "cheese-dairy-eggs/h10095761",
+    "coffee-tea-cocoa/h10071683",
+    "drinks/h10071022",
+    "fish-seafood/h10071050",
+    "frozen-food-frozen-food/h10071049",
+    "fruit-vegetables/h10071012",
+    "health-beauty/h10096275",
+    "household/h10096287",
+    "meat-poultry/h10095752",
+    "oils-condiments-seasonings/h10096110",
+    "pantry-staples/h10096095",
+    "pet-food/h10071025",
+    "ready-meals/h10071020",
+    "snacks-candy/h10096205",
+)
+
+_PAGE = 48
+_MOST_PAGES = 60
+_SAYS_LITTLE = re.compile(
+    r"\b(?:classic|diet|family|grain|large|mini|multi|original|pack|party|size|sugar|zero)\b",
+    re.IGNORECASE,
+)
+_TRADEMARK = re.compile(r"^([^®™]+)[®™]")
+_TILE = re.compile(r'data-grid-data="([^"]*)"')
+# The prices shown to someone who hasn't picked a store are this one's.
+DEFAULT_STORE = "1001"
+
+
+def _clean(text: str) -> str:
+    return " ".join(re.sub("[®™]", "", text).split())
+
+
+def _price(raw: dict[str, Any], store: str) -> dict[str, Any]:
+    """Each product lists every price it's sold for, and which stores charge which."""
+    if store == DEFAULT_STORE:
+        return raw.get("price") or {}
+    region = raw["regionsV2"].get(store)
+    prices = raw["regionsPrices"].get(region["regionPriceId"]) if region else None
+    return (prices or {}).get("currentPrice") or {}
+
+
+def _product(raw: dict[str, Any], store: str) -> Product | None:
+    price = _price(raw, store)
+    if not price.get("price"):
+        return None
+    name = _clean(raw["keyfacts"]["title"]).strip(" /,-")
+    full = _clean(raw["fullTitle"])
+    # The full title is the brand followed by the title: "MILBONA Milbona whole milk".
+    brand = capwords(full.removesuffix(name)) if full.endswith(name) else ""
+    if not brand and (marked := _TRADEMARK.search(raw["keyfacts"]["title"])):
+        brand = marked[1]
+    rest = name[len(brand) + 1 :]
+    # "Milbona whole milk" is whole milk, but "Cheerios family size" needs its brand.
+    if name.lower().startswith(f"{brand.lower()} ") and _SAYS_LITTLE.sub("", rest).strip(" ,-"):
+        name = rest
+    size = _clean((price.get("packaging") or {}).get("text") or "").rstrip(".")
+    size = re.sub(r" Pieces?$", " ct", size)
+    rate = _clean((price.get("basePrice") or {}).get("text") or "")
+    cents = to_cents(str(price["price"]))
+    was = to_cents(str(price.get("oldPrice") or 0))
+    return Product(
+        store=LD,
+        sku=str(raw["productId"]),
+        name=name[:1].upper() + name[1:],
+        brand=brand,
+        size=size,
+        cents=cents,
+        regular_cents=was if was > cents else None,
+        per_lb=not size and rate.endswith("per lb."),
+    )
+
+
+def download(store: str = DEFAULT_STORE, progress: Progress = no_progress) -> Catalog:
+    if not store.isdecimal():
+        raise UpdateError(f"{store!r} isn't a Lidl store number, such as 1449.")
+    found: dict[str, dict[str, Any]] = {}
+
+    def read(aisle: str) -> list[dict[str, Any]]:
+        """Read an aisle until its pages run out. It says how long it is, but overstates it."""
+        tiles: list[dict[str, Any]] = []
+        for number in range(_MOST_PAGES):
+            text = fetch_text(f"{SITE}/h/{aisle}?offset={number * _PAGE}")
+            page = [json.loads(unescape(tile)) for tile in _TILE.findall(text)]
+            tiles += page
+            if len(page) < _PAGE:
+                break
+        return tiles
+
+    try:
+        with ThreadPoolExecutor(WORKERS) as pool:
+            for done, (aisle, tiles) in enumerate(
+                zip(AISLES, pool.map(read, AISLES), strict=True), 1
+            ):
+                if not tiles:
+                    raise UpdateError(f"Lidl's {aisle.split('/')[0]} aisle came back empty.")
+                found.update({str(tile["productId"]): tile for tile in tiles})
+                progress(done, len(AISLES))
+        products = [product for raw in found.values() if (product := _product(raw, store))]
+    except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError) as error:
+        raise UpdateError("The Lidl site has changed format.") from error
+    if not products:
+        raise UpdateError(f"There's no Lidl store {store}.")
+    products.sort(key=lambda product: (product.name, product.sku))
+    location = "website prices" if store == DEFAULT_STORE else f"store {store}"
+    return Catalog(LD, store, location, date.today().isoformat(), products)
