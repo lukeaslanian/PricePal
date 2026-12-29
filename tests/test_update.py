@@ -1,7 +1,10 @@
 import json
 import random
 import sys
+from email.message import Message
 from html import escape
+from io import BytesIO
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -16,7 +19,7 @@ from pricepal.sources import (
     wegmans,
     whole_foods,
 )
-from pricepal.sources.download import Missing
+from pricepal.sources.download import Missing, fetch
 
 
 @pytest.fixture
@@ -33,6 +36,50 @@ def site(monkeypatch):
 
     monkeypatch.setattr(sys.modules["pricepal.sources.download"], "fetch", fetch)
     return pages
+
+
+@pytest.mark.parametrize(
+    ("asked", "breaks"),
+    [
+        ("7", [7, 7]),
+        ("86400", [600, 600]),
+        (None, [30, 60]),
+        ("Fri, 31 Dec 2027 23:59:59 GMT", [30, 60]),
+    ],
+)
+def test_waits_when_asked_to_slow_down(monkeypatch, asked, breaks):
+    download = sys.modules["pricepal.sources.download"]
+    slept, busy = [], len(breaks)
+
+    def urlopen(request, timeout):
+        nonlocal busy
+        if not busy:
+            return BytesIO(b"milk")
+        busy -= 1
+        headers = Message()
+        if asked:
+            headers["Retry-After"] = asked
+        raise HTTPError(request.full_url, 429, "Too Many Requests", headers, None)
+
+    monkeypatch.setattr(download, "urlopen", urlopen)
+    monkeypatch.setattr(download, "_queues", {})
+    monkeypatch.setattr(download.time, "sleep", slept.append)
+    monkeypatch.setattr(download.time, "monotonic", lambda: sum(slept))
+    assert fetch("https://store.example/milk") == b"milk"
+    assert slept == breaks
+
+
+def test_requests_to_whole_foods_are_spaced_out(monkeypatch):
+    download = sys.modules["pricepal.sources.download"]
+    slept = []
+    monkeypatch.setattr(download, "urlopen", lambda request, timeout: BytesIO(b"milk"))
+    monkeypatch.setattr(download, "_queues", {})
+    monkeypatch.setattr(download.time, "sleep", slept.append)
+    monkeypatch.setattr(download.time, "monotonic", lambda: sum(slept))
+    for _ in range(3):
+        fetch(f"{whole_foods.WF_SITE}/stores/hstreet")
+        fetch(f"{lidl.SITE}/h/drinks")
+    assert slept == [0.6, 0.6]
 
 
 def test_trader_joes(site):
@@ -146,6 +193,9 @@ def test_unlabeled_multipacks_are_looked_up(site):
     assert twelve.unit_price_text() == "3.8¢/fl oz"
     assert (unknown.pack, single.pack) == (1, 1)
 
+    del site[f"{whole_foods.WF_SITE}/product/water-b01"]
+    assert whole_foods.download("hstreet", packs={"b01": 12}).products[0].pack == 12
+
 
 @pytest.mark.parametrize(
     ("page", "pack"),
@@ -211,6 +261,9 @@ def test_lidl(site):
         "?offset=48": tile(productId=12, keyfacts={"title": "bananas"}, fullTitle="", price=loose)
         + tile(productId=13, keyfacts={"title": "eggs"}, fullTitle="eggs", price=eggs)
         + tile(productId=14, keyfacts=named, fullTitle="Cheerios® family size"),
+        # The page before was short, but wasn't the last.
+        "?offset=96": tile(productId=15),
+        "?offset=144": "",
     }
     site[lidl.SITE] = lambda url: pages[url[url.index("?") :]].encode()
     products = {product.sku: product for product in lidl.download().products}
@@ -220,6 +273,7 @@ def test_lidl(site):
     assert products["12"].per_lb
     assert products["13"].amount == (12, "ct")
     assert (products["14"].name, products["14"].brand) == ("Cheerios family size", "Cheerios")
+    assert "15" in products
 
     catalog = lidl.download("1449")
     assert (catalog.location, catalog.products[0].cents) == ("store 1449", 250)

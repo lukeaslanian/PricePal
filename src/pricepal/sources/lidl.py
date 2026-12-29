@@ -101,14 +101,17 @@ def download(store: str = DEFAULT_STORE, progress: Progress = no_progress) -> Ca
     found: dict[str, dict[str, Any]] = {}
 
     def read(aisle: str) -> list[dict[str, Any]]:
-        """Read an aisle until its pages run out. It says how long it is, but overstates it."""
+        """Read an aisle until its pages run out.
+
+        It says how long it is, but overstates it, and pages before the last can be short.
+        """
         tiles: list[dict[str, Any]] = []
         for number in range(_MOST_PAGES):
             text = fetch_text(f"{SITE}/h/{aisle}?offset={number * _PAGE}")
             page = [json.loads(unescape(tile)) for tile in _TILE.findall(text)]
-            tiles += page
-            if len(page) < _PAGE:
+            if not page:
                 break
+            tiles += page
         return tiles
 
     try:

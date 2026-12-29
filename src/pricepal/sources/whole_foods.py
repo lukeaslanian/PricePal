@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import date
@@ -24,7 +24,8 @@ from pricepal.sources.download import (
 WF_SITE = "https://www.wholefoodsmarket.com"
 
 _PAGE = 60  # The most Whole Foods returns at once.
-_MAX_PASSES = 4
+# Its usual order changes between requests, so ask for orders that mostly don't.
+_ORDERS = ("brandaz", "priceasc", "pricedesc", "brandaz")
 _ENOUGH = 0.98
 _MIN_COMPLETE = 0.9
 
@@ -113,27 +114,30 @@ def _pack_count(slug: str, sku: str) -> int:
     return 1
 
 
-def download(slug: str, progress: Progress = no_progress) -> Catalog:
-    """Fetch every product a store lists.
+def download(
+    slug: str, progress: Progress = no_progress, packs: Mapping[str, int] | None = None
+) -> Catalog:
+    """Fetch every product a store lists. ``packs`` has the pack sizes already looked up.
 
-    The site shuffles products between requests, so going through its pages once misses some.
-    Each category is read again until nearly everything it promised has turned up. Products
-    outside every category are then picked up from the full listing.
+    Products can move between pages from one request to the next, so going through them once
+    misses some. Each category is read again until nearly everything it promised has turned up.
+    Products outside every category are then picked up from the full listing.
     """
     store_id, name = _find_whole_foods(slug)
     found: dict[str, dict[str, Any]] = {}
 
-    def page(category: str, offset: int) -> dict[str, Any]:
+    def page(category: str, offset: int, order: str) -> dict[str, Any]:
         return fetch_json(
-            f"{WF_SITE}/api/products/category/{category}"
-            f"?leafCategory={category}&store={store_id}&limit={_PAGE}&offset={offset}"
+            f"{WF_SITE}/api/products/category/{category}?leafCategory={category}"
+            f"&store={store_id}&limit={_PAGE}&offset={offset}&sort={order}"
         )
 
     def passes(category: str, count: int) -> Iterator[int]:
         """Read a category repeatedly, yielding how many of its products have turned up."""
         seen: set[str] = set()
-        for _ in range(_MAX_PASSES):
-            for result in pool.map(lambda at: page(category, at), range(0, count, _PAGE)):
+        for order in _ORDERS:
+            offsets = range(0, count, _PAGE)
+            for result in pool.map(lambda at, order=order: page(category, at, order), offsets):
                 for raw in result["results"]:
                     found[raw["slug"]] = raw
                     seen.add(raw["slug"])
@@ -141,7 +145,7 @@ def download(slug: str, progress: Progress = no_progress) -> Catalog:
             yield len(seen)
 
     try:
-        facets = page("all-products", 0)["facets"][0]["refinements"]
+        facets = page("all-products", 0, _ORDERS[0])["facets"][0]["refinements"]
         counts = {facet["slug"]: facet["count"] for facet in facets}
         total = counts.pop("all-products")
         with ThreadPoolExecutor(WORKERS) as pool:
@@ -166,8 +170,13 @@ def download(slug: str, progress: Progress = no_progress) -> Catalog:
 
     if not (products or unclear) or len(found) < total * _MIN_COMPLETE:
         raise UpdateError(f"Whole Foods lists {total:,} products but only {len(found):,} arrived.")
+
+    def pack(item: tuple[Product, str]) -> Product:
+        product, slug = item
+        known = (packs or {}).get(product.sku)
+        return replace(product, pack=known or _pack_count(slug, product.sku))
+
     with ThreadPoolExecutor(WORKERS) as pool:
-        packs = pool.map(lambda item: _pack_count(item[1], item[0].sku), unclear)
-        products += [replace(item[0], pack=n) for item, n in zip(unclear, packs, strict=True)]
+        products += pool.map(pack, unclear)
     products.sort(key=lambda product: (product.name, product.sku))
     return Catalog(WF, slug, name, date.today().isoformat(), products)

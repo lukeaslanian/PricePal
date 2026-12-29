@@ -26,6 +26,7 @@ jobs:
       - id: update
         run: uv run pricepal update --to src/pricepal/data
         continue-on-error: true
+        timeout-minutes: 45 # Leaves time to save the stores that worked.
       - run: uv run pytest -q
       - name: Save the new prices
         run: |

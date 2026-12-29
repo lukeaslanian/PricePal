@@ -40,8 +40,11 @@ def needs_key(store: str) -> bool:
 def download(
     store: str, location: str, old: Catalog | None = None, progress: Progress = no_progress
 ) -> Catalog:
-    if store == WG and old and old.location_id == location and date.today().weekday() != _SUNDAY:
-        # Wegmans answers for one product at a time, so ask only about those it's known to
-        # sell, and look for new ones on Sundays.
-        return wegmans.download(location, progress, [product.sku for product in old.products])
+    # Some things take a request for each product, and rarely change, so look for them on Sundays.
+    if old and old.location_id == location and date.today().weekday() != _SUNDAY:
+        if store == WG:  # Which products it sells.
+            return wegmans.download(location, progress, [product.sku for product in old.products])
+        if store == WF:  # How many cans are in a pack.
+            packs = {product.sku: product.pack for product in old.products}
+            return whole_foods.download(location, progress, packs)
     return _DOWNLOADS[store](location, progress)
