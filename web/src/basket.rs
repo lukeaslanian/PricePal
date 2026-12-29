@@ -1,64 +1,124 @@
-//! The shopping basket: matched product pairs, totals, saving and exporting.
+//! The shopping basket: matching products at every store, totals, saving and exporting.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Product, Store};
+use crate::models::{Product, Store, Unit, one_weighs};
+use crate::search::{Row, SearchIndex, asked_size, line_up, tokenize};
 
-/// One thing on the shopping list, with the product chosen at each store.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+fn size(product: &Product) -> Option<(f64, Unit)> {
+    let size = product.amount();
+    if size == Some((1.0, Unit::Count))
+        && let Some(ounces) = tokenize(&product.name).last().and_then(|word| one_weighs(word))
+    {
+        return Some((ounces, Unit::Ounce));
+    }
+    size
+}
+
+/// One thing on the shopping list, with its match at each store that sells it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Line {
     pub label: String,
     pub quantity: u32,
-    pub tj: Option<Product>,
-    pub wf: Option<Product>,
+    /// Which version to match: any, "store brand", "organic" or a brand's name.
+    pub prefer: String,
+    /// Stores where the product, or having none, was picked by hand. Matching leaves these alone.
+    pub picked: BTreeSet<Store>,
+    pub products: Row,
 }
 
 impl Line {
-    pub fn product(&self, store: Store) -> Option<&Product> {
-        match store {
-            Store::TraderJoes => self.tj.as_ref(),
-            Store::WholeFoods => self.wf.as_ref(),
+    pub fn new(label: &str) -> Self {
+        Self { label: label.to_owned(), quantity: 1, ..Self::default() }
+    }
+
+    /// Make a line from a row of search results.
+    ///
+    /// Only what matching would have chosen differently counts as picked by hand, which keeps
+    /// shared lists short.
+    pub fn from_row(label: &str, row: Row, indexes: &BTreeMap<Store, &SearchIndex>) -> Self {
+        let mut usual = Self::new(label);
+        usual.find(indexes);
+        let differs = |store: &&Store| row.get(store) != usual.products.get(store);
+        let picked = indexes.keys().filter(differs).copied().collect();
+        Self { picked, products: row, ..Self::new(label) }
+    }
+
+    /// Choose the likeliest product at each store, keeping what was picked by hand.
+    pub fn find(&mut self, indexes: &BTreeMap<Store, &SearchIndex>) {
+        let mut chosen =
+            line_up(indexes, &self.label, &self.prefer, 1, true).pop().unwrap_or_default();
+        for store in &self.picked {
+            match self.products.remove(store) {
+                Some(product) => chosen.insert(*store, product),
+                None => chosen.remove(store),
+            };
+        }
+        self.products = chosen;
+    }
+
+    /// How much of it to buy: what the label says, or else a typical package.
+    ///
+    /// The typical package is the middle one of those matched, in the commonest unit.
+    fn wanted(&self) -> Option<(f64, Unit)> {
+        if let Some(asked) = asked_size(&self.label).0 {
+            return Some(asked);
+        }
+        let known: Vec<(f64, Unit)> = self.products.values().filter_map(size).collect();
+        let sold_by = |unit: Unit| known.iter().filter(move |size| size.1 == unit);
+        // The first of equally common ones.
+        let unit = known.iter().rev().max_by_key(|size| sold_by(size.1).count())?.1;
+        let mut amounts: Vec<f64> = sold_by(unit).map(|size| size.0).collect();
+        amounts.sort_by(f64::total_cmp);
+        Some((amounts[(amounts.len() - 1) / 2], unit))
+    }
+
+    /// How many packages make up about the same amount as at the other stores.
+    pub fn packs(&self, store: Store) -> i64 {
+        match (self.wanted(), self.products.get(&store).and_then(size)) {
+            (Some((wanted, unit)), Some((each, sold))) if unit == sold => {
+                ((wanted / each + 0.5) as i64).max(1)
+            }
+            _ => 1,
         }
     }
 
     pub fn total(&self, store: Store, prime: bool) -> Option<i64> {
-        self.product(store).map(|product| product.price(prime) * i64::from(self.quantity))
+        let product = self.products.get(&store)?;
+        Some(product.price(prime) * self.packs(store) * i64::from(self.quantity))
     }
 
-    /// Whole Foods minus Trader Joe's, so positive means Trader Joe's is cheaper.
-    pub fn difference(&self, prime: bool) -> Option<i64> {
-        Some(self.total(Store::WholeFoods, prime)? - self.total(Store::TraderJoes, prime)?)
+    /// The lowest total among some stores, and where it is.
+    pub fn cheapest(&self, stores: &[Store], prime: bool) -> Option<(i64, Store)> {
+        let totals = stores.iter().filter_map(|&store| Some((self.total(store, prime)?, store)));
+        totals.min_by_key(|(total, _)| *total)
     }
 }
 
-/// Basket totals.
-///
-/// `tj` and `wf` only count lines found at both stores. Adding a one-store item to a single side
-/// would make the other store look cheaper just for not stocking it.
-#[derive(Debug, Default, PartialEq, Serialize)]
-pub struct Summary {
-    pub tj: i64,
-    pub wf: i64,
-    pub split: i64,
-    pub compared: usize,
-    pub tj_only: i64,
-    pub wf_only: i64,
+/// Buying a basket at one or more stores, each item where it costs less.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Plan {
+    pub stores: Vec<Store>,
+    pub cents: i64,
+    /// Items that none of these stores sell.
+    pub missing: usize,
 }
 
-impl Summary {
-    pub fn cheaper(&self) -> Option<Store> {
-        match self.wf - self.tj {
-            0 => None,
-            1.. => Some(Store::TraderJoes),
-            _ => Some(Store::WholeFoods),
-        }
-    }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Advice {
+    /// Every store on its own, best first.
+    pub singles: Vec<Plan>,
+    /// The best two stores, if both are worth visiting at all.
+    pub pair: Option<Plan>,
+    pub trio: Option<Plan>,
+    /// The one to follow, counting each extra stop as a cost.
+    pub best: Option<Plan>,
 }
 
 /// Saved in the same format as the terminal app's basket.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Basket {
     version: u32,
     pub lines: Vec<Line>,
@@ -66,39 +126,92 @@ pub struct Basket {
 
 impl Default for Basket {
     fn default() -> Self {
-        Self { version: 1, lines: Vec::new() }
+        Self { version: 2, lines: Vec::new() }
     }
 }
 
+/// How baskets were saved when there were only two stores, both picked by hand.
+#[derive(Deserialize)]
+struct OldLine {
+    label: String,
+    quantity: u32,
+    tj: Option<Product>,
+    wf: Option<Product>,
+}
+
+impl From<OldLine> for Line {
+    fn from(old: OldLine) -> Self {
+        let products: Row =
+            old.tj.into_iter().chain(old.wf).map(|product| (product.store, product)).collect();
+        let picked = products.keys().copied().collect();
+        Self { quantity: old.quantity, picked, products, ..Self::new(&old.label) }
+    }
+}
+
+#[derive(Deserialize)]
+struct Saved<T> {
+    version: u32,
+    lines: Vec<T>,
+}
+
 impl Basket {
+    pub fn new(lines: Vec<Line>) -> Self {
+        Self { lines, ..Self::default() }
+    }
+
     /// Read a saved basket, or return `None` if it isn't one.
     pub fn parse(text: &str) -> Option<Self> {
-        let basket: Self = serde_json::from_str(text).ok()?;
-        let valid = |line: &Line| line.quantity > 0 && (line.tj.is_some() || line.wf.is_some());
-        basket.lines.iter().all(valid).then_some(basket)
+        let lines = if let Ok(saved) = serde_json::from_str::<Saved<Line>>(text) {
+            (saved.version == 2).then_some(saved.lines)?
+        } else {
+            let saved: Saved<OldLine> = serde_json::from_str(text).ok()?;
+            (saved.version == 1).then_some(saved.lines)?.into_iter().map(Line::from).collect()
+        };
+        lines.iter().all(|line| line.quantity > 0).then(|| Self::new(lines))
     }
 
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).expect("a basket is always valid JSON")
     }
 
-    pub fn summary(&self, prime: bool) -> Summary {
-        let mut summary = Summary::default();
-        for line in &self.lines {
-            match (line.total(Store::TraderJoes, prime), line.total(Store::WholeFoods, prime)) {
-                (Some(tj), Some(wf)) => {
-                    summary.tj += tj;
-                    summary.wf += wf;
-                    summary.split += tj.min(wf);
-                    summary.compared += 1;
-                }
-                (tj, wf) => {
-                    summary.tj_only += tj.unwrap_or(0);
-                    summary.wf_only += wf.unwrap_or(0);
-                }
+    /// Price a set of stores, or return `None` if one of them has nothing cheapest.
+    pub fn plan(&self, stores: &[Store], prime: bool) -> Option<Plan> {
+        let found: Vec<(i64, Store)> =
+            self.lines.iter().filter_map(|line| line.cheapest(stores, prime)).collect();
+        stores.iter().all(|store| found.iter().any(|(_, at)| at == store)).then(|| Plan {
+            stores: stores.to_vec(),
+            cents: found.iter().map(|(cents, _)| cents).sum(),
+            missing: self.lines.len() - found.len(),
+        })
+    }
+
+    /// Find the cheapest store, pair and trio.
+    ///
+    /// A plan that has more of the list always beats a cheaper one that has less. `trip` is how
+    /// many cents an extra stop has to save to be worth making.
+    pub fn advice(&self, stores: &[Store], prime: bool, trip: i64) -> Advice {
+        let rank = |choices: Vec<Vec<Store>>| {
+            let mut plans: Vec<Plan> =
+                choices.iter().filter_map(|choice| self.plan(choice, prime)).collect();
+            plans.sort_by_key(|plan| (plan.missing, plan.cents));
+            plans
+        };
+        let (mut singles, mut pairs, mut trios) = (Vec::new(), Vec::new(), Vec::new());
+        for (n, &a) in stores.iter().enumerate() {
+            singles.push(vec![a]);
+            for (m, &b) in stores.iter().enumerate().skip(n + 1) {
+                pairs.push(vec![a, b]);
+                trios.extend(stores.iter().skip(m + 1).map(|&c| vec![a, b, c]));
             }
         }
-        summary
+        let singles = rank(singles);
+        let pair = rank(pairs).into_iter().next();
+        let trio = rank(trios).into_iter().next();
+        let tops = singles.first().into_iter().chain(&pair).chain(&trio);
+        let cost =
+            |plan: &&Plan| (plan.missing, plan.cents + trip * (plan.stores.len() as i64 - 1));
+        let best = tops.min_by_key(cost).cloned();
+        Advice { singles, pair, trio, best }
     }
 
     /// Swap in current prices from one store. Returns how many lines it no longer sells.
@@ -109,22 +222,16 @@ impl Basket {
             .map(|product| (product.sku.as_str(), product))
             .collect();
         let mut missing = 0;
-        for line in &mut self.lines {
-            let side = match store {
-                Store::TraderJoes => &mut line.tj,
-                Store::WholeFoods => &mut line.wf,
-            };
-            if let Some(old) = side {
-                match by_sku.get(old.sku.as_str()) {
-                    Some(&current) => *old = current.clone(),
-                    None => missing += 1,
-                }
+        for old in self.lines.iter_mut().filter_map(|line| line.products.get_mut(&store)) {
+            match by_sku.get(old.sku.as_str()) {
+                Some(&current) => *old = current.clone(),
+                None => missing += 1,
             }
         }
         missing
     }
 
-    pub fn to_csv(&self, prime: bool) -> String {
+    pub fn to_csv(&self, stores: &[Store], prime: bool) -> String {
         let quote = |text: &str| {
             if text.contains([',', '"', '\n', '\r']) {
                 format!("\"{}\"", text.replace('"', "\"\""))
@@ -132,26 +239,28 @@ impl Basket {
                 text.to_owned()
             }
         };
-        let dollars = |cents: Option<i64>| {
-            cents.map_or(String::new(), |cents| format!("{}.{:02}", cents / 100, cents % 100))
-        };
-        let mut csv =
-            "item,quantity,trader_joes,tj_total,whole_foods,wf_total,cheaper\r\n".to_owned();
-        for line in &self.lines {
-            let mut cells = vec![quote(&line.label), line.quantity.to_string()];
-            for store in [Store::TraderJoes, Store::WholeFoods] {
-                let product = line.product(store);
-                cells.push(product.map_or(String::new(), |product| quote(&product.full_name())));
-                cells.push(dollars(line.total(store, prime)));
-            }
-            cells.push(match line.difference(prime) {
-                None => String::new(),
-                Some(0) => "same".to_owned(),
-                Some(difference) if difference > 0 => Store::TraderJoes.code().to_owned(),
-                Some(_) => Store::WholeFoods.code().to_owned(),
-            });
-            csv += &(cells.join(",") + "\r\n");
+        let mut rows = vec![vec!["item".to_owned(), "quantity".to_owned()]];
+        for store in stores {
+            let (name, code) = (store.name(), store.code());
+            rows[0].extend([name.to_owned(), format!("{name} packs"), format!("{code} total")]);
         }
-        csv
+        rows[0].push("cheapest".to_owned());
+        for line in &self.lines {
+            let mut row = vec![quote(&line.label), line.quantity.to_string()];
+            for &store in stores {
+                row.extend(match (line.products.get(&store), line.total(store, prime)) {
+                    (Some(product), Some(total)) => [
+                        quote(&product.full_name()),
+                        (line.packs(store) * i64::from(line.quantity)).to_string(),
+                        format!("{}.{:02}", total / 100, total % 100),
+                    ],
+                    _ => Default::default(),
+                });
+            }
+            let cheapest = line.cheapest(stores, prime);
+            row.push(cheapest.map_or(String::new(), |(_, store)| store.name().to_owned()));
+            rows.push(row);
+        }
+        rows.into_iter().map(|row| row.join(",") + "\r\n").collect()
     }
 }

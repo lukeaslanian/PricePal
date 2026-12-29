@@ -3,6 +3,7 @@
 use gloo_net::http::Request;
 use leptos::prelude::{document, window};
 use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
 use web_sys::{Blob, BlobPropertyBag, HtmlAnchorElement, HtmlElement, RequestCache, Storage, Url};
 
 pub async fn fetch(address: &str) -> Result<String, String> {
@@ -35,6 +36,33 @@ pub fn read(key: &str) -> Option<String> {
 /// Returns whether it was saved. Private windows and full disks can refuse.
 pub fn write(key: &str, value: &str) -> bool {
     storage().is_some_and(|storage| storage.set_item(key, value).is_ok())
+}
+
+/// This page's address, without anything after the #.
+pub fn address() -> String {
+    let address = window().location().href().unwrap_or_default();
+    address.split('#').next().unwrap_or_default().to_owned()
+}
+
+/// Whether the app is being worked on, rather than visited.
+pub fn is_local() -> bool {
+    let host = window().location().hostname().unwrap_or_default();
+    ["localhost", "127.0.0.1", ""].contains(&host.as_str())
+}
+
+/// Take what follows the # out of the address, so that reloading doesn't use it again.
+pub fn take_hash() -> String {
+    let hash = window().location().hash().unwrap_or_default();
+    if !hash.is_empty()
+        && let Ok(history) = window().history()
+    {
+        let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&address()));
+    }
+    hash
+}
+
+pub async fn copy(text: &str) -> bool {
+    JsFuture::from(window().navigator().clipboard().write_text(text)).await.is_ok()
 }
 
 pub fn focus(selector: &str) -> bool {

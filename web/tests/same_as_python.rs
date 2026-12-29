@@ -1,34 +1,54 @@
 //! Checks that the web app gives the same answers as the terminal app, using the bundled prices.
 
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::LazyLock;
+use std::thread;
 
-use pricepal_web::basket::{Basket, Summary};
+use pricepal_web::basket::{Basket, Line};
 use pricepal_web::catalog::Catalog;
-use pricepal_web::models::Product;
-use pricepal_web::search::SearchIndex;
+use pricepal_web::history::History;
+use pricepal_web::models::{Product, Store};
+use pricepal_web::search::{Row, SearchIndex, line_up};
+use pricepal_web::shopping_list;
 use serde::Deserialize;
 use serde_json::Value;
 
+type Skus = BTreeMap<Store, String>;
+
 #[derive(Deserialize)]
 struct Answers {
-    products: Vec<[String; 4]>,
+    products: BTreeMap<Store, Vec<[String; 4]>>,
     searches: Vec<Search>,
+    list: String,
+    written: String,
+    link: String,
     basket: String,
     csv: String,
-    summaries: Vec<Value>,
+    advice: [Value; 3],
+    bargains: Bargains,
 }
 
 #[derive(Deserialize)]
 struct Search {
     query: String,
-    tj: Vec<String>,
-    wf: Vec<String>,
-    wf_like_first_tj: Vec<String>,
+    prefer: String,
+    found: BTreeMap<Store, Vec<String>>,
+    like: Vec<String>,
+    rows: Vec<Skus>,
+    sure: Vec<Skus>,
 }
 
-fn python_answers() -> Answers {
+#[derive(Deserialize)]
+struct Bargains {
+    prices: HashMap<String, Vec<(String, i64)>>,
+    today: String,
+    answers: Vec<String>,
+}
+
+static PYTHON: LazyLock<Answers> = LazyLock::new(|| {
     let output = Command::new("uv")
         .args(["run", "python", "web/tests/python_answers.py"])
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
@@ -36,51 +56,131 @@ fn python_answers() -> Answers {
         .expect("uv should be installed");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     serde_json::from_slice(&output.stdout).unwrap()
+});
+
+static SHELVES: LazyLock<BTreeMap<Store, (Catalog, SearchIndex)>> = LazyLock::new(|| {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/pricepal/data");
+    let load = |store: Store| {
+        let path = folder.join(format!("{}.json", store.code().to_lowercase()));
+        // An early date, so that no sale has ended.
+        let catalog = Catalog::parse(&fs::read_to_string(path).ok()?, "2000-01-01").unwrap();
+        let index = SearchIndex::new(&catalog.products);
+        Some((store, (catalog, index)))
+    };
+    Store::ALL.into_iter().filter_map(load).collect()
+});
+
+fn indexes() -> BTreeMap<Store, &'static SearchIndex> {
+    SHELVES.iter().map(|(store, (_, index))| (*store, index)).collect()
 }
 
-fn catalog(name: &str) -> Catalog {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/pricepal/data");
-    // An early date, so that no sale has ended.
-    Catalog::parse(&fs::read_to_string(folder.join(name)).unwrap(), "2000-01-01").unwrap()
+fn basket() -> Basket {
+    let find = |store, sku: &str| {
+        let products = &SHELVES.get(&store)?.0.products;
+        products.iter().find(|product| product.sku == sku).cloned()
+    };
+    let line = |item| shopping_list::to_line(item, &indexes(), find);
+    Basket::new(shopping_list::parse(&PYTHON.list).into_iter().map(line).collect())
 }
 
 fn skus(products: &[Product]) -> Vec<String> {
     products.iter().map(|product| product.sku.clone()).collect()
 }
 
+fn row_skus(rows: Vec<Row>) -> Vec<Skus> {
+    let skus = |row: Row| row.into_iter().map(|(store, product)| (store, product.sku)).collect();
+    rows.into_iter().map(skus).collect()
+}
+
 #[test]
-fn gives_the_same_answers() {
-    let expected = python_answers();
-    let (tj, wf) = (catalog("tj.json"), catalog("wf.json"));
-
-    let products: Vec<&Product> = tj.products.iter().chain(&wf.products).collect();
-    assert_eq!(products.len(), expected.products.len());
-    for (product, answer) in products.into_iter().zip(expected.products) {
-        let ours = [
-            product.full_name(),
-            product.price_text(false),
-            product.unit_price_text(false),
-            product.unit_price_text(true),
-        ];
-        assert_eq!(ours, answer);
+fn products() {
+    assert_eq!(SHELVES.len(), PYTHON.products.len());
+    for (store, (catalog, _)) in SHELVES.iter() {
+        let expected = &PYTHON.products[store];
+        assert_eq!(catalog.products.len(), expected.len());
+        for (product, answer) in catalog.products.iter().zip(expected) {
+            let ours = [
+                product.full_name(),
+                product.price_text(false),
+                product.unit_price_text(false),
+                product.unit_price_text(true),
+            ];
+            assert_eq!(&ours, answer);
+        }
     }
+}
 
-    let (tj, wf) = (SearchIndex::new(&tj.products), SearchIndex::new(&wf.products));
-    assert!(expected.searches.len() > 60);
-    for search in expected.searches {
-        let query = &search.query;
-        let first = tj.search(query, None, 50);
-        assert_eq!(skus(&first), search.tj, "Trader Joe's: {query}");
-        assert_eq!(skus(&wf.search(query, None, 50)), search.wf, "Whole Foods: {query}");
-        let like = wf.search(query, first.first(), 50);
-        assert_eq!(skus(&like), search.wf_like_first_tj, "Whole Foods after a choice: {query}");
+#[test]
+fn searches() {
+    assert!(PYTHON.searches.len() > 60);
+    let check = |expected: &Search| {
+        let Search { query, prefer, .. } = expected;
+        let indexes = indexes();
+        let mut like = None;
+        for (store, index) in &indexes {
+            let found = index.search(query, None, 50, prefer);
+            assert_eq!(skus(&found), expected.found[store], "{store:?}: {query} [{prefer}]");
+            like = like.or(found.into_iter().next());
+        }
+        if like.is_some() {
+            let found = indexes[&Store::WholeFoods].search(query, like.as_ref(), 50, "");
+            assert_eq!(skus(&found), expected.like, "after a choice: {query}");
+        }
+        assert_eq!(row_skus(line_up(&indexes, query, "", 8, false)), expected.rows, "{query}");
+        let sure = line_up(&indexes, query, prefer, 2, true);
+        assert_eq!(row_skus(sure), expected.sure, "sure: {query} [{prefer}]");
+    };
+    thread::scope(|scope| {
+        for some in PYTHON.searches.chunks(12) {
+            scope.spawn(move || some.iter().for_each(check));
+        }
+    });
+}
+
+#[test]
+fn baskets_and_lists() {
+    let basket = basket();
+    let python = Basket::parse(&PYTHON.basket).unwrap();
+    for (ours, theirs) in basket.lines.iter().zip(&python.lines) {
+        assert_eq!(ours, theirs);
     }
+    assert_eq!(basket, python);
+    assert_eq!(
+        serde_json::from_str::<Value>(&basket.to_json()).unwrap(),
+        serde_json::from_str::<Value>(&PYTHON.basket).unwrap()
+    );
+    assert_eq!(shopping_list::write(&basket.lines), PYTHON.written);
+    let hash = shopping_list::share_hash(&basket.lines);
+    assert_eq!(format!("https://lukeaslanian.com/pricepal/{hash}"), PYTHON.link);
+    assert_eq!(shopping_list::from_hash(&hash), Some(PYTHON.written.replace('\n', ",")));
 
-    let basket = Basket::parse(&expected.basket).unwrap();
-    assert!(basket.lines.len() > 50);
-    assert_eq!(basket.to_csv(true), expected.csv);
-    for (prime, answer) in [false, true].into_iter().zip(expected.summaries) {
-        let summary: Summary = basket.summary(prime);
-        assert_eq!(serde_json::to_value(summary).unwrap(), answer);
+    let stores: Vec<Store> = SHELVES.keys().copied().collect();
+    assert_eq!(basket.to_csv(&stores, true), PYTHON.csv);
+    let settings = [(false, 0), (true, 500), (false, 100_000)];
+    for ((prime, trip), expected) in settings.into_iter().zip(&PYTHON.advice) {
+        let advice = basket.advice(&stores, prime, trip);
+        assert_eq!(&serde_json::to_value(advice).unwrap(), expected);
+    }
+}
+
+#[test]
+fn rows_added_from_search_match_again() {
+    let indexes = indexes();
+    for row in line_up(&indexes, "butter", "", 3, false) {
+        let line = Line::from_row("butter", row, &indexes);
+        let mut again = line.clone();
+        again.find(&indexes);
+        assert_eq!(again, line);
+    }
+}
+
+#[test]
+fn bargains() {
+    let Bargains { prices, today, answers } = &PYTHON.bargains;
+    let history = History { prices: prices.clone() };
+    let products = &SHELVES[&Store::TraderJoes].0.products;
+    assert!(answers.iter().filter(|answer| !answer.is_empty()).count() > 5);
+    for (product, answer) in products.iter().zip(answers) {
+        assert_eq!(&history.bargain(product, today).unwrap_or_default(), answer);
     }
 }

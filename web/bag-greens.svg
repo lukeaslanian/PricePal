@@ -9,7 +9,7 @@
   <circle cx="368" cy="136" r="26" fill="#d8383b" />
   <path d="M368 110a26 26 0 0 1 0 52c12-14 12-38 0-52z" fill="#b1242c" />
   <path d="M368 112c0-10 4-16 12-20" stroke="#4a2c1a" stroke-width="5" fill="none" stroke-linecap="round" />
-  <path d="M290 138l12-10 14 10 14-10 14 10 14-10 14 10 14-10 14 10 14-10 14 10 14-10 14 10 14-10 12 10v178H290z" class="wf-front" />
-  <path d="M438 316V132l10-4 14 10 12-10 8 10v178z" class="wf-side" />
+  <path d="M290 138l12-10 14 10 14-10 14 10 14-10 14 10 14-10 14 10 14-10 14 10 14-10 14 10 14-10 12 10v178H290z" class="front" />
+  <path d="M438 316V132l10-4 14 10 12-10 8 10v178z" class="side" />
   <path d="M290 316h192v8H290z" class="floor" />
 </svg>

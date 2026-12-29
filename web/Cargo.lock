@@ -981,18 +981,20 @@ dependencies = [
 
 [[package]]
 name = "pricepal-web"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "console_error_panic_hook",
  "futures",
  "gloo-net 0.8.0",
  "js-sys",
  "leptos",
+ "qrcodegen",
  "regex",
  "serde",
  "serde_json",
  "unicode-normalization",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 
@@ -1027,6 +1029,12 @@ dependencies = [
  "syn 3.0.12",
  "version_check",
 ]
+
+[[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
 
 [[package]]
 name = "quote"

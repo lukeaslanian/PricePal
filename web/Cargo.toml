@@ -1,14 +1,15 @@
 [package]
 name = "pricepal-web"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2024"
 rust-version = "1.88"
-description = "Compare Trader Joe's and Whole Foods grocery prices in your browser"
+description = "Compare grocery prices across stores in your browser"
 license = "MIT"
 repository = "https://github.com/lukeaslanian/PricePal"
 publish = false
 
 [dependencies]
+qrcodegen = "1.8"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -22,7 +23,8 @@ gloo-net = { version = "0.8", default-features = false, features = ["http"] }
 js-sys = "0.3"
 leptos = { version = "0.8", features = ["csr"] }
 wasm-bindgen = "0.2"
-web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "HtmlAnchorElement", "HtmlElement", "MediaQueryList", "RequestCache", "Storage", "Url"] }
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Clipboard", "History", "HtmlAnchorElement", "HtmlDialogElement", "HtmlElement", "Location", "MediaQueryList", "Navigator", "RequestCache", "Storage", "Url"] }
 
 [profile.release]
 codegen-units = 1

@@ -5,5 +5,8 @@
 
 pub mod basket;
 pub mod catalog;
+pub mod codes;
+pub mod history;
 pub mod models;
 pub mod search;
+pub mod shopping_list;
