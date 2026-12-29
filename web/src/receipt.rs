@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use pricepal_web::basket::Plan;
 use pricepal_web::codes::{barcode, qr, secret};
-use pricepal_web::models::money;
+use pricepal_web::models::{Store, money};
 
 use crate::browser;
 use crate::state::{State, names, short_date, store_class};
@@ -40,7 +40,7 @@ pub fn Receipt(state: State) -> impl IntoView {
                         fallback=|| {
                             view! {
                                 <p class="blank">
-                                    "No items yet. Search for something, or write a shopping list."
+                                    "Nothing on your list yet."
                                 </p>
                             }
                         }
@@ -76,6 +76,11 @@ fn Verdict(state: State) -> impl IntoView {
                 let less = money(next.cents - plan.cents);
                 notes.push(format!("{less} less than {}", next.stores[0].name()));
             }
+            // Say why the plan stops at one store, when two would cost a little less.
+            let pair = advice.pair.as_ref().filter(|pair| pair.missing == plan.missing);
+            if let Some(less) = pair.map(|pair| plan.cents - pair.cents).filter(|less| *less > 0) {
+                notes.push(format!("A second stop saves {} more", money(less)));
+            }
         } else if let Some(single) = advice.singles.first() {
             let (saved, name) = (single.cents - plan.cents, single.stores[0].name());
             if single.missing > plan.missing {
@@ -88,7 +93,7 @@ fn Verdict(state: State) -> impl IntoView {
         if plan.missing > 0 {
             notes.push(format!("{} not sold there", plan.missing));
         }
-        (format!("{} {}", names(&plan.stores), money(plan.cents)), notes.join(", "))
+        (format!("{} {}", names(&plan.stores), money(plan.cents)), notes.join("\n"))
     };
     let stops =
         [(0, "Best"), (1, "1 stop"), (2, "2 stops"), (3, "3 stops")].map(|(stops, name)| {
@@ -105,6 +110,9 @@ fn Verdict(state: State) -> impl IntoView {
     view! {
         <div class="verdict">
             <p role="status">
+                <Show when=move || state.plan.read().is_some()>
+                    <b>"Cheapest for these items"</b>
+                </Show>
                 <strong>{move || verdict().0}</strong>
                 <small>{move || verdict().1}</small>
             </p>
@@ -231,10 +239,17 @@ fn Totals(state: State) -> impl IntoView {
         let stores = names(&plan.stores);
         let name = title.map_or(stores.clone(), |title| format!("{title}: {stores}"));
         let class = plan.stores.first().filter(|_| title.is_none()).map_or("", |s| store_class(*s));
-        let missing = (plan.missing > 0).then(|| format!("{}\u{a0}missing", plan.missing));
+        let prime = state.prime.get() && title.is_none() && plan.stores == [Store::WholeFoods];
+        let mut notes = Vec::new();
+        if prime {
+            notes.push("with\u{a0}Prime".to_owned());
+        }
+        if plan.missing > 0 {
+            notes.push(format!("{}\u{a0}missing", plan.missing));
+        }
         view! {
             <div class=class class:followed=followed>
-                <dt>{name} <small>{missing}</small></dt>
+                <dt>{name} <small>{notes.join(", ")}</small></dt>
                 <dd>{money(plan.cents)}</dd>
             </div>
         }

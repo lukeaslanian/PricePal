@@ -1,5 +1,7 @@
 //! The page itself.
 
+use std::time::Duration;
+
 use leptos::ev::{self, KeyboardEvent, SubmitEvent};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -37,6 +39,18 @@ fn Shop(state: State) -> impl IntoView {
     let on_link = window_event_listener(ev::hashchange, move |_| state.open_shared());
     on_cleanup(move || on_link.remove());
 
+    // Messages are for a moment, so that they don't cover the page.
+    Effect::new(move |last: Option<Option<TimeoutHandle>>| {
+        if let Some(waiting) = last.flatten() {
+            waiting.clear();
+        }
+        if state.notice.read().is_empty() {
+            return None;
+        }
+        let clear = move || state.notice.set(String::new());
+        set_timeout_with_handle(clear, Duration::from_secs(8)).ok()
+    });
+
     let search_first = move |event: SubmitEvent| {
         event.prevent_default();
         browser::focus(".rows button");
@@ -48,43 +62,38 @@ fn Shop(state: State) -> impl IntoView {
         }
     };
     let searching = Memo::new(move |_| !state.query.read().trim().is_empty());
-    let filled = move || !state.basket.read().lines.is_empty();
 
     view! {
-        <div class="page" class:searching=searching class:filled=filled on:keydown=escape>
+        <div class="page" class:searching=searching on:keydown=escape>
             <header>
                 <h1>"PricePal"</h1>
-                <label class="check">
-                    <input
-                        type="checkbox"
-                        prop:checked=state.prime
-                        on:change=move |event| state.prime.set(event_target_checked(&event))
-                    />
-                    "Prime prices"
-                </label>
+                <p>"Find the cheapest store for your groceries."</p>
             </header>
-            <form class="search" role="search" on:submit=search_first>
-                <label for="search">"What are you shopping for?"</label>
-                <input
-                    id="search"
-                    type="search"
-                    placeholder="Try flour"
-                    autocomplete="off"
-                    autofocus=true
-                    prop:value=state.query
-                    on:input=move |event| state.search(event_target_value(&event))
-                />
-                <p class="notice" role="status">
-                    {state.notice}
-                </p>
-            </form>
             <main>
-                <Show when=move || searching.get()>
-                    <Results state />
-                </Show>
-                <Receipt state />
-                <Show when=move || !searching.get()>
+                <section class="find" aria-labelledby="find-title">
+                    <h2 id="find-title">
+                        <label for="search">"Look up one item"</label>
+                    </h2>
+                    <form role="search" on:submit=search_first>
+                        <input
+                            id="search"
+                            type="search"
+                            placeholder="Try flour"
+                            autocomplete="off"
+                            autofocus=true
+                            prop:value=state.query
+                            on:input=move |event| state.search(event_target_value(&event))
+                        />
+                    </form>
+                    <Show when=move || searching.get()>
+                        <Results state />
+                    </Show>
+                </section>
+                <section class="mine" aria-labelledby="list-title">
                     <ShoppingList state />
+                    <Receipt state />
+                </section>
+                <Show when=move || !searching.get()>
                     <Stores state />
                 </Show>
             </main>
@@ -92,6 +101,9 @@ fn Shop(state: State) -> impl IntoView {
                 "PricePal isn't affiliated with any of these stores. Check the price before you buy. "
                 <a href="https://github.com/lukeaslanian/PricePal">"Source code"</a>
             </footer>
+            <p class="notice" role="status">
+                {state.notice}
+            </p>
             <ChangeDialog state />
         </div>
     }
