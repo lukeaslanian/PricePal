@@ -19,6 +19,15 @@
     <link data-trunk rel="copy-dir" href="../src/pricepal/data" />
   </head>
   <body>
-    <noscript>PricePal needs JavaScript and WebAssembly to run.</noscript>
+    <div class="canopy" aria-hidden="true"><div class="awning"></div></div>
+    <div class="page" id="loading">
+      <header>
+        <h1>PricePal</h1>
+        <p>Find the cheapest store for your groceries.</p>
+      </header>
+      <noscript>PricePal needs JavaScript and WebAssembly to run.</noscript>
+      <p class="status" role="status">Getting today's prices…</p>
+      <div class="empty shelf" aria-hidden="true"></div>
+    </div>
   </body>
 </html>

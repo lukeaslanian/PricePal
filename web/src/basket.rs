@@ -113,8 +113,6 @@ pub struct Advice {
     /// The best two stores, if both are worth visiting at all.
     pub pair: Option<Plan>,
     pub trio: Option<Plan>,
-    /// The one to follow, counting each extra stop as a cost.
-    pub best: Option<Plan>,
 }
 
 /// Saved in the same format as the terminal app's basket.
@@ -187,9 +185,8 @@ impl Basket {
 
     /// Find the cheapest store, pair and trio.
     ///
-    /// A plan that has more of the list always beats a cheaper one that has less. `trip` is how
-    /// many cents an extra stop has to save to be worth making.
-    pub fn advice(&self, stores: &[Store], prime: bool, trip: i64) -> Advice {
+    /// A plan that has more of the list always beats a cheaper one that has less.
+    pub fn advice(&self, stores: &[Store], prime: bool) -> Advice {
         let rank = |choices: Vec<Vec<Store>>| {
             let mut plans: Vec<Plan> =
                 choices.iter().filter_map(|choice| self.plan(choice, prime)).collect();
@@ -204,14 +201,11 @@ impl Basket {
                 trios.extend(stores.iter().skip(m + 1).map(|&c| vec![a, b, c]));
             }
         }
-        let singles = rank(singles);
-        let pair = rank(pairs).into_iter().next();
-        let trio = rank(trios).into_iter().next();
-        let tops = singles.first().into_iter().chain(&pair).chain(&trio);
-        let cost =
-            |plan: &&Plan| (plan.missing, plan.cents + trip * (plan.stores.len() as i64 - 1));
-        let best = tops.min_by_key(cost).cloned();
-        Advice { singles, pair, trio, best }
+        Advice {
+            singles: rank(singles),
+            pair: rank(pairs).into_iter().next(),
+            trio: rank(trios).into_iter().next(),
+        }
     }
 
     /// Swap in current prices from one store. Returns how many lines it no longer sells.

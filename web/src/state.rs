@@ -22,7 +22,6 @@ const SPARE: &str = "data/";
 const HOME: &str = "https://lukeaslanian.com/pricepal/";
 const BASKET_KEY: &str = "pricepal-basket";
 const PRIME_KEY: &str = "pricepal-prime";
-const TRIP_KEY: &str = "pricepal-trip";
 const HIDDEN_KEY: &str = "pricepal-hidden-stores";
 const LISTS_KEY: &str = "pricepal-lists";
 const MOST_ROWS: usize = 30;
@@ -107,6 +106,25 @@ fn load<T: DeserializeOwned>(key: &str) -> Option<T> {
     serde_json::from_str(&browser::read(key)?).ok()
 }
 
+/// Where to shop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trip {
+    /// The one store where the list costs least.
+    Cheapest,
+    /// One store, whatever it costs.
+    At(Store),
+    /// The two or three stores where the list costs least, buying each thing at the cheapest.
+    Two,
+    Three,
+}
+
+/// What just happened, and whether to offer to undo it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Notice {
+    pub text: String,
+    pub undo: bool,
+}
+
 #[derive(Clone, Copy)]
 pub struct State {
     pub shelves: StoredValue<Arc<Shelves>>,
@@ -116,10 +134,7 @@ pub struct State {
     pub hidden: RwSignal<BTreeSet<Store>>,
     /// The stores the user does shop at.
     pub stores: Memo<Vec<Store>>,
-    /// How many cents an extra stop has to save.
-    pub trip: RwSignal<i64>,
-    /// How many stores to visit, or 0 for whatever is best.
-    pub stops: RwSignal<usize>,
+    pub trip: RwSignal<Trip>,
     pub basket: RwSignal<Basket>,
     pub undo: RwSignal<Vec<Basket>>,
     pub advice: Memo<Advice>,
@@ -128,7 +143,11 @@ pub struct State {
     pub lists: RwSignal<BTreeMap<String, String>>,
     /// The line being changed.
     pub changing: RwSignal<Option<usize>>,
-    pub notice: RwSignal<String>,
+    /// The line whose prices at every store are showing.
+    pub open: RwSignal<Option<usize>>,
+    /// Whether the list is being written as text.
+    pub writing: RwSignal<bool>,
+    pub notice: RwSignal<Notice>,
     /// Whether the last line was just added, so the receipt can print it.
     pub printing: RwSignal<bool>,
 }
@@ -138,23 +157,31 @@ impl State {
         let known: Vec<Store> = shelves.0.keys().copied().collect();
         let prime = RwSignal::new(load(PRIME_KEY).unwrap_or(false));
         let hidden = RwSignal::new(load::<BTreeSet<Store>>(HIDDEN_KEY).unwrap_or_default());
-        let trip = RwSignal::new(load(TRIP_KEY).unwrap_or(500));
-        let stops = RwSignal::new(0);
+        let trip = RwSignal::new(Trip::Cheapest);
         let basket = RwSignal::new(Basket::default());
         let stores = Memo::new(move |_| {
             let shown = known.iter().filter(|store| !hidden.read().contains(store));
             shown.copied().collect::<Vec<_>>()
         });
-        let advice =
-            Memo::new(move |_| basket.read().advice(&stores.read(), prime.get(), trip.get()));
+        let advice = Memo::new(move |_| {
+            let Advice { singles, pair, trio } = basket.read().advice(&stores.read(), prime.get());
+            // Another stop has to be worth it: a lower total, or more of the list.
+            let rank = |plan: &Plan| (plan.missing, plan.cents);
+            let beats =
+                |plan: &Plan, best: Option<&Plan>| best.is_none_or(|best| rank(plan) < rank(best));
+            let pair = pair.filter(|pair| beats(pair, singles.first()));
+            let trio = trio.filter(|trio| beats(trio, pair.as_ref().or(singles.first())));
+            Advice { singles, pair, trio }
+        });
         let plan = Memo::new(move |_| {
-            let Advice { singles, pair, trio, best } = advice.get();
-            match stops.get() {
-                1 => singles.into_iter().next(),
-                2 => pair.or(best),
-                3 => trio.or(best),
-                _ => best,
-            }
+            let Advice { mut singles, pair, trio } = advice.get();
+            let wanted = match trip.get() {
+                Trip::Cheapest => None,
+                Trip::At(store) => singles.iter().find(|plan| plan.stores == [store]).cloned(),
+                Trip::Two => pair,
+                Trip::Three => trio.or(pair),
+            };
+            wanted.or_else(|| (!singles.is_empty()).then(|| singles.remove(0)))
         });
         let state = Self {
             shelves: StoredValue::new(Arc::new(shelves)),
@@ -163,13 +190,14 @@ impl State {
             hidden,
             stores,
             trip,
-            stops,
             basket,
             undo: RwSignal::default(),
             advice,
             plan,
             lists: RwSignal::new(load(LISTS_KEY).unwrap_or_default()),
             changing: RwSignal::default(),
+            open: RwSignal::default(),
+            writing: RwSignal::new(false),
             notice: RwSignal::default(),
             printing: RwSignal::new(false),
         };
@@ -183,7 +211,7 @@ impl State {
         let Some(saved) = browser::read(BASKET_KEY) else { return };
         let Some(mut basket) = Basket::parse(&saved) else {
             browser::write("pricepal-basket-unreadable", &saved);
-            self.notice.set("Your saved basket couldn't be read, so this is a new one.".to_owned());
+            self.tell("Your saved list couldn't be read, so this is a new one.");
             return;
         };
         let mut gone = 0;
@@ -197,9 +225,7 @@ impl State {
             basket.lines.iter_mut().for_each(|line| self.find(line));
         }
         if gone > 0 {
-            self.notice.set(format!(
-                "Basket products no longer listed, so keeping their old price: {gone}"
-            ));
+            self.tell(format!("Products no longer listed, so keeping their old price: {gone}"));
         }
         self.basket.set(basket);
     }
@@ -211,17 +237,25 @@ impl State {
         }
         Effect::new(move || {
             if !browser::write(BASKET_KEY, &self.basket.read().to_json()) {
-                self.notice.set("This browser won't save your basket for next time.".to_owned());
+                self.tell("This browser won't save your list for next time.");
             }
         });
         Effect::new(move || save(PRIME_KEY, &self.prime.get()));
-        Effect::new(move || save(TRIP_KEY, &self.trip.get()));
         Effect::new(move || save(HIDDEN_KEY, &*self.hidden.read()));
         Effect::new(move || save(LISTS_KEY, &*self.lists.read()));
     }
 
+    pub fn tell(&self, text: impl Into<String>) {
+        self.notice.set(Notice { text: text.into(), undo: false });
+    }
+
+    /// Say what changed in the basket, and offer to undo it.
+    fn tell_change(&self, text: impl Into<String>) {
+        self.notice.set(Notice { text: text.into(), undo: true });
+    }
+
     pub fn search(&self, query: String) {
-        self.notice.set(String::new());
+        self.notice.set(Notice::default());
         self.query.set(query);
     }
 
@@ -230,15 +264,26 @@ impl State {
         line.find(&self.shelves.read_value().indexes());
     }
 
+    /// Match one thing at every store, without adding it to the basket.
+    pub fn look_up(&self, label: &str) -> Line {
+        let mut line = Line::new(label);
+        self.find(&mut line);
+        line
+    }
+
     pub fn change_basket(&self, change: impl FnOnce(&mut Basket)) {
         let before = self.basket.get_untracked();
         let mut after = before.clone();
         change(&mut after);
         if after != before {
+            // Lines may have moved, so whichever was open may not be the same one.
+            if after.lines.len() < before.lines.len() {
+                self.open.set(None);
+            }
             self.undo.update(|undo| undo.push(before));
             self.printing.set(false);
             self.basket.set(after);
-            self.notice.set(String::new());
+            self.notice.set(Notice::default());
         }
     }
 
@@ -252,10 +297,43 @@ impl State {
 
     pub fn undo(&self) {
         if let Some(before) = self.undo.try_update(Vec::pop).flatten() {
+            self.open.set(None);
             self.printing.set(false);
             self.basket.set(before);
-            self.notice.set(String::new());
+            self.notice.set(Notice::default());
         }
+    }
+
+    /// Print a new line on the receipt.
+    pub fn print(&self, line: Line) {
+        self.change_basket(|basket| basket.lines.push(line));
+        self.printing.set(true);
+    }
+
+    /// Where something with this name is in the basket.
+    pub fn place(&self, name: &str) -> Option<usize> {
+        // Things sold by weight keep their count, as in "6 bananas".
+        let count = |letter: char| letter.is_ascii_digit() || letter == ' ';
+        let lines = &self.basket.read().lines;
+        lines
+            .iter()
+            .position(|line| line.label.trim_start_matches(count).eq_ignore_ascii_case(name))
+    }
+
+    pub fn remove(&self, index: usize) {
+        let label = self.basket.read_untracked().lines.get(index).map(|line| line.label.clone());
+        if let Some(label) = label {
+            self.change_basket(|basket| {
+                basket.lines.remove(index);
+            });
+            self.tell_change(format!("Removed {label}"));
+        }
+    }
+
+    pub fn start_over(&self) {
+        self.change_basket(|basket| basket.lines.clear());
+        self.trip.set(Trip::Cheapest);
+        self.tell_change("Cleared your list");
     }
 
     /// Add a row of search results to the basket.
@@ -266,10 +344,9 @@ impl State {
         // The row only has the stores that are shown, so match the others too.
         line.picked.retain(|store| self.stores.read_untracked().contains(store));
         self.find(&mut line);
-        self.change_basket(|basket| basket.lines.push(line));
-        self.printing.set(true);
+        self.print(line);
         self.search(String::new());
-        self.notice.set(format!("Added {label}"));
+        self.tell_change(format!("Added {label}"));
         if browser::has_mouse() {
             browser::focus("#search");
         }
@@ -300,21 +377,33 @@ impl State {
 
     /// Replace the basket with a list. Lines already in the basket keep the products they have.
     pub fn use_list(&self, text: &str) {
-        let shelves = self.shelves.read_value();
         self.change_basket(|basket| {
             let mut old = std::mem::take(&mut basket.lines);
-            basket.lines.extend(shopping_list::parse(text).into_iter().map(|(line, picked)| {
-                let same = |old: &Line| old.label == line.label && old.prefer == line.prefer;
-                match old.iter().position(same).filter(|_| picked.is_empty()) {
-                    Some(at) => Line { quantity: line.quantity, ..old.remove(at) },
-                    None => {
-                        shopping_list::to_line((line, picked), &shelves.indexes(), |store, sku| {
-                            shelves.find(store, sku)
-                        })
-                    }
-                }
-            }));
+            self.write_in(basket, &mut old, text);
         });
+        self.open.set(None);
+    }
+
+    /// Add a list to the end of the basket.
+    pub fn add_list(&self, text: &str) {
+        let before = self.basket.read_untracked().lines.len();
+        self.change_basket(|basket| self.write_in(basket, &mut Vec::new(), text));
+        let added = self.basket.read_untracked().lines.len() - before;
+        self.search(String::new());
+        self.tell_change(format!("Added {}", things(added)));
+    }
+
+    fn write_in(&self, basket: &mut Basket, old: &mut Vec<Line>, text: &str) {
+        let shelves = self.shelves.read_value();
+        basket.lines.extend(shopping_list::parse(text).into_iter().map(|(line, picked)| {
+            let same = |old: &Line| old.label == line.label && old.prefer == line.prefer;
+            match old.iter().position(same).filter(|_| picked.is_empty()) {
+                Some(at) => Line { quantity: line.quantity, ..old.remove(at) },
+                None => shopping_list::to_line((line, picked), &shelves.indexes(), |store, sku| {
+                    shelves.find(store, sku)
+                }),
+            }
+        }));
     }
 
     /// The basket as a list to edit, without the products picked by hand.
@@ -327,16 +416,25 @@ impl State {
     /// Open the list in the page's address, if there is one.
     pub fn open_shared(&self) {
         if let Some(list) = shopping_list::from_hash(&browser::take_hash()) {
-            let had = !self.basket.read_untracked().lines.is_empty();
             self.use_list(&list);
-            let undo = if had { " Undo brings back your own." } else { "" };
-            self.notice.set(format!("Opened a shared list.{undo}"));
+            self.tell_change("Opened a shared list");
         }
     }
 
     pub fn share_link(&self) -> String {
         let home = if browser::is_local() { HOME.to_owned() } else { browser::address() };
         home + &shopping_list::share_hash(&self.basket.read().lines)
+    }
+
+    pub fn has_plan(&self) -> bool {
+        self.plan.read().is_some()
+    }
+
+    pub fn why_no_plan(&self) -> &'static str {
+        match self.stores.read().is_empty() {
+            true => "Choose a store to compare",
+            false => "None of your stores has this",
+        }
     }
 
     /// What following the plan saves over the dearest store with as much of the list.
@@ -352,7 +450,7 @@ impl State {
         let csv = self.basket.read_untracked().to_csv(&stores, self.prime.get_untracked());
         let name = format!("pricepal-basket-{}.csv", browser::today());
         if browser::download(&name, &csv).is_err() {
-            self.notice.set("Couldn't export the basket.".to_owned());
+            self.tell("Couldn't export the list.");
         }
     }
 }
@@ -376,6 +474,11 @@ pub fn names(stores: &[Store]) -> String {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => names.concat(),
     }
+}
+
+/// Count things: "1 item", "2 items".
+pub fn things(count: usize) -> String {
+    format!("{count} item{}", if count == 1 { "" } else { "s" })
 }
 
 /// Shorten a date like 2026-12-29 to Dec 29.

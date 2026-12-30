@@ -27,7 +27,7 @@ struct Answers {
     link: String,
     basket: String,
     csv: String,
-    advice: [Value; 3],
+    advice: [Value; 2],
     bargains: Bargains,
 }
 
@@ -156,10 +156,8 @@ fn baskets_and_lists() {
 
     let stores: Vec<Store> = SHELVES.keys().copied().collect();
     assert_eq!(basket.to_csv(&stores, true), PYTHON.csv);
-    let settings = [(false, 0), (true, 500), (false, 100_000)];
-    for ((prime, trip), expected) in settings.into_iter().zip(&PYTHON.advice) {
-        let advice = basket.advice(&stores, prime, trip);
-        assert_eq!(&serde_json::to_value(advice).unwrap(), expected);
+    for (prime, expected) in [false, true].into_iter().zip(&PYTHON.advice) {
+        assert_eq!(&serde_json::to_value(basket.advice(&stores, prime)).unwrap(), expected);
     }
 }
 

@@ -4,7 +4,9 @@ use gloo_net::http::Request;
 use leptos::prelude::{document, window};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Blob, BlobPropertyBag, HtmlAnchorElement, HtmlElement, RequestCache, Storage, Url};
+use web_sys::{
+    Blob, BlobPropertyBag, HtmlAnchorElement, HtmlElement, RequestCache, ShareData, Storage, Url,
+};
 
 pub async fn fetch(address: &str) -> Result<String, String> {
     // Check for newer prices each time, but don't download them again if they haven't changed.
@@ -65,11 +67,38 @@ pub async fn copy(text: &str) -> bool {
     JsFuture::from(window().navigator().clipboard().write_text(text)).await.is_ok()
 }
 
+/// Open the phone's menu for sending a link to someone. Returns whether there is one.
+pub async fn share(title: &str, link: &str) -> bool {
+    let navigator = window().navigator();
+    if has_mouse() || !js_sys::Reflect::has(&navigator, &"share".into()).unwrap_or(false) {
+        return false;
+    }
+    let data = ShareData::new();
+    data.set_title(title);
+    data.set_url(link);
+    // This fails if the menu is closed without choosing anything, which is fine.
+    let _ = JsFuture::from(navigator.share_with_data(&data)).await;
+    true
+}
+
+fn find(selector: &str) -> Option<HtmlElement> {
+    document().query_selector(selector).ok()??.dyn_into().ok()
+}
+
 pub fn focus(selector: &str) -> bool {
-    let found = document().query_selector(selector).ok().flatten();
-    found
-        .and_then(|element| element.dyn_into::<HtmlElement>().ok())
-        .is_some_and(|element| element.focus().is_ok())
+    find(selector).is_some_and(|element| element.focus().is_ok())
+}
+
+pub fn scroll_to(selector: &str) {
+    if let Some(element) = find(selector) {
+        element.scroll_into_view();
+    }
+}
+
+pub fn remove(selector: &str) {
+    if let Some(element) = find(selector) {
+        element.remove();
+    }
 }
 
 /// Whether there's a mouse. On phones, focusing the search box would open the keyboard.

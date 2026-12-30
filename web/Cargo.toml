@@ -24,7 +24,7 @@ js-sys = "0.3"
 leptos = { version = "0.8", features = ["csr"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Clipboard", "History", "HtmlAnchorElement", "HtmlDialogElement", "HtmlElement", "Location", "MediaQueryList", "Navigator", "RequestCache", "Storage", "Url"] }
+web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Clipboard", "ClipboardEvent", "DataTransfer", "History", "HtmlAnchorElement", "HtmlDialogElement", "HtmlElement", "Location", "MediaQueryList", "Navigator", "RequestCache", "ShareData", "Storage", "Url"] }
 
 [profile.release]
 codegen-units = 1

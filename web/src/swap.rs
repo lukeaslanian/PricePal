@@ -1,4 +1,4 @@
-//! Swapping what a line of the basket is matched with.
+//! Choosing a different product for a line of the basket.
 
 use leptos::ev::SubmitEvent;
 use leptos::html;
@@ -10,7 +10,7 @@ use crate::results::notes;
 use crate::state::{State, store_class};
 
 #[component]
-pub fn ChangeDialog(state: State) -> impl IntoView {
+pub fn SwapDialog(state: State) -> impl IntoView {
     let dialog = NodeRef::<html::Dialog>::new();
     Effect::new(move || {
         let Some(dialog) = dialog.get() else { return };
@@ -23,12 +23,12 @@ pub fn ChangeDialog(state: State) -> impl IntoView {
     let content = move || {
         let index = state.changing.get()?;
         // Keep the lists as they were when this opened, rather than moving with every choice.
-        Some(view! { <Change state index /> })
+        Some(view! { <Swap state index /> })
     };
     view! {
         <dialog
             node_ref=dialog
-            aria-labelledby="change-title"
+            aria-labelledby="swap-title"
             on:close=move |_| state.changing.set(None)
         >
             {content}
@@ -37,7 +37,7 @@ pub fn ChangeDialog(state: State) -> impl IntoView {
 }
 
 #[component]
-fn Change(state: State, index: usize) -> impl IntoView {
+fn Swap(state: State, index: usize) -> impl IntoView {
     let line =
         Memo::new(move |_| state.basket.read().lines.get(index).cloned().unwrap_or_default());
     let label = line.read_untracked().label.clone();
@@ -53,7 +53,7 @@ fn Change(state: State, index: usize) -> impl IntoView {
         state.prefer(index, typed.get_untracked().trim().to_owned());
     };
     let kinds =
-        [("Any", ""), ("Store brand", STORE_BRAND), ("Organic", ORGANIC)].map(|(name, kind)| {
+        [("Any", ""), ("Organic", ORGANIC), ("Store brand", STORE_BRAND)].map(|(name, kind)| {
             view! {
                 <button
                     type="button"
@@ -65,10 +65,34 @@ fn Change(state: State, index: usize) -> impl IntoView {
             }
         });
     let stores = state.stores.get_untracked();
-    let stores = stores.into_iter().map(|store| view! { <Choices state index store prefer /> });
+    // Start where this is being bought.
+    let planned = state.plan.with_untracked(|plan| {
+        let stores = plan.as_ref().map_or(&[][..], |plan| &plan.stores);
+        let found = line.read_untracked().cheapest(stores, state.prime.get_untracked());
+        found.map(|(_, store)| store).or(stores.first().copied())
+    });
+    let at = RwSignal::new(planned.or(stores.first().copied()));
+    let tab = move |store: Store| {
+        let price = move || {
+            let line = line.read();
+            let product = line.products.get(&store);
+            product.map_or("none".to_owned(), |product| product.price_text(state.prime.get()))
+        };
+        view! {
+            <button
+                type="button"
+                class=store_class(store)
+                aria-pressed=move || (at.get() == Some(store)).to_string()
+                on:click=move |_| at.set(Some(store))
+            >
+                <b>{store.name()}</b>
+                <span>{price}</span>
+            </button>
+        }
+    };
     view! {
         <div class="title">
-            <h2 id="change-title">"Change " {label}</h2>
+            <h2 id="swap-title">"Swap " {label}</h2>
             <button type="button" class="main" on:click=move |_| state.changing.set(None)>
                 "Done"
             </button>
@@ -77,14 +101,16 @@ fn Change(state: State, index: usize) -> impl IntoView {
             {kinds}
             <input
                 type="text"
-                aria-label="Exact brand"
-                placeholder="A brand"
+                aria-label="Brand"
+                placeholder="Or a brand"
                 prop:value=typed
                 on:input=move |event| typed.set(event_target_value(&event))
             />
-            <button type="submit">"Use brand"</button>
         </form>
-        <div class="choices">{stores.collect_view()}</div>
+        <div class="tabs" role="group" aria-label="Store">
+            {stores.into_iter().map(tab).collect_view()}
+        </div>
+        {move || at.get().map(|store| view! { <Choices state index store prefer /> })}
     }
 }
 
@@ -112,17 +138,24 @@ fn Choices(state: State, index: usize, store: Store, prefer: Memo<String>) -> im
             move || *current.read() == product
         };
         let text = product.as_ref().map_or_else(
-            || view! { <span class="name">"Leave out"</span> }.into_any(),
+            || view! { <span class="name">"Don't buy it here"</span> }.into_any(),
             |product| {
                 let price = {
                     let product = product.clone();
-                    move || product.price_text(state.prime.get())
+                    move || {
+                        let prime = state.prime.get();
+                        view! {
+                            <strong>{product.price_text(prime)}</strong>
+                            " "
+                            <small>{product.unit_price_text(prime)}</small>
+                        }
+                    }
                 };
                 view! {
-                    <strong class="price">{price}</strong>
                     <span class="name">
                         {product.full_name()} " " <small>{notes(product)}</small>
                     </span>
+                    <span class="price">{price}</span>
                 }
                 .into_any()
             },
@@ -131,7 +164,7 @@ fn Choices(state: State, index: usize, store: Store, prefer: Memo<String>) -> im
             <label>
                 <input
                     type="radio"
-                    name=format!("choice-{}", store.code())
+                    name="choice"
                     prop:checked=chosen
                     on:change=move |_| state.pick(index, store, product.clone())
                 />
@@ -140,8 +173,7 @@ fn Choices(state: State, index: usize, store: Store, prefer: Memo<String>) -> im
         }
     };
     view! {
-        <fieldset class=store_class(store)>
-            <legend>{store.name()}</legend>
+        <fieldset class=store_class(store) aria-label=store.name()>
             {move || choices.get().into_iter().map(Some).chain([None]).map(choice).collect_view()}
         </fieldset>
     }

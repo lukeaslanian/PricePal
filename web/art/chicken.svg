@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <path d="M25 43L14 54" stroke="#fff" stroke-width="6.5" stroke-linecap="round" />
+  <circle cx="10.5" cy="53" r="4.5" fill="#fff" />
+  <circle cx="15" cy="57.5" r="4.5" fill="#e3e6ee" />
+  <path d="M21 47C12 38 17 19 32 13c14-5.5 28 5 26.5 20C57 47 43 53 32 52c-5-.500-8-2-11-5z" fill="#e8a055" />
+  <path d="M58.5 33C57 47 43 53 32 52c-5-.500-8-2-11-5 17 3 31-6 36-21 1.2 2.2 1.7 4.5 1.5 7z" fill="#c97c33" />
+  <path d="M28 25c3-5 8-7.5 14-7" fill="none" stroke="#f9d29c" stroke-width="3.5" stroke-linecap="round" />
+</svg>

@@ -5,10 +5,11 @@ use leptos::prelude::*;
 use pricepal_web::basket::Line;
 use pricepal_web::models::{Product, Store, money};
 use pricepal_web::search::Row;
+use pricepal_web::shopping_list;
 use wasm_bindgen::JsCast;
 use web_sys::HtmlElement;
 
-use crate::state::{State, store_class};
+use crate::state::{State, store_class, things};
 
 /// Let the up and down arrows move through a list of buttons.
 fn move_through_list(event: KeyboardEvent) {
@@ -38,14 +39,24 @@ pub fn Results(state: State) -> impl IntoView {
         stores.map(|store| view! { <b class=store_class(store)>{store.name()}</b> }).collect_view()
     };
     let nothing = move || match state.stores.read().is_empty() {
-        true => "Choose a store to compare first.".to_owned(),
+        true => "Choose a store to compare.".to_owned(),
         false => format!("Nothing matches “{}”.", state.query.read().trim()),
     };
+    // Someone may type a few things at once, as in "milk, eggs, bread".
+    let count = Memo::new(move |_| shopping_list::parse(&state.query.read()).len());
+    let add_all = move |_| state.add_list(&state.query.get_untracked());
     view! {
         <section class="results" style=columns aria-label="Matches">
+            <Show when=move || { count.get() > 1 }>
+                <button type="button" class="main" on:click=add_all>
+                    {move || format!("Add these as {}", things(count.get()))}
+                </button>
+            </Show>
             <Show
                 when=move || !rows.read().is_empty()
-                fallback=move || view! { <p class="empty">{nothing}</p> }
+                fallback=move || {
+                    (count.get() < 2).then(|| view! { <p class="empty">{nothing}</p> })
+                }
             >
                 <div class="heads" aria-hidden="true">
                     {heads}
@@ -71,7 +82,9 @@ fn Match(state: State, row: Row) -> impl IntoView {
         let cell = |&store: &Store| {
             let product = line.products.get(&store).cloned();
             let best = cheapest.is_some_and(|(_, cheapest)| cheapest == store);
-            view! { <Cell state store product prime best /> }
+            // Phones list the stores in each row from cheapest to dearest.
+            let place = line.total(store, prime).unwrap_or(i64::MAX);
+            view! { <Cell state store product prime best place /> }
         };
         stores.iter().map(cell).collect_view()
     };
@@ -79,7 +92,7 @@ fn Match(state: State, row: Row) -> impl IntoView {
         <li>
             <button type="button" on:click=move |_| state.add(row.clone())>
                 {cells}
-                <span class="add">"Add"</span>
+                <span class="add">"Add"<span>" to list"</span></span>
             </button>
         </li>
     }
@@ -107,6 +120,7 @@ fn Cell(
     product: Option<Product>,
     prime: bool,
     best: bool,
+    place: i64,
 ) -> impl IntoView {
     let class = store_class(store);
     let Some(product) = product else {
@@ -114,7 +128,7 @@ fn Cell(
     };
     let bargain = state.shelves.read_value().bargain(&product);
     view! {
-        <span class=format!("cell {class}") class:best=best>
+        <span class=format!("cell {class}") class:best=best style=format!("--place: {place}")>
             <span class="at">{store.name()}</span>
             <span class="price">
                 <strong>{product.price_text(prime)}</strong>

@@ -2,9 +2,9 @@
 
 Find the cheapest store for your groceries, in your terminal or your browser.
 
-Write a shopping list, and PricePal prices it at every store it knows. It ranks the stores, finds
-the best two or three to combine, and only sends you to another one if that saves enough to be worth
-the trip. Or search for one thing, and see the same item side by side at each store.
+Write a shopping list, and PricePal prices it at every store it knows. It tells you which one is
+cheapest, and what you'd save by going to two or three. Or search for one thing, and see the same
+item side by side at each store.
 
 | Store | Prices | Where they come from |
 | --- | --- | --- |
@@ -122,10 +122,14 @@ in the repository's settings.
 
 ![The web app comparing a basket of groceries](docs/web.png)
 
-It's live at [lukeaslanian.com/pricepal](https://lukeaslanian.com/pricepal/), and runs entirely in
-your browser. Your basket and saved lists stay there, separate from the terminal app's. The receipt
-ends with a QR code that opens the list on your phone, and a barcode that has something to say about
-your groceries.
+It's live at [lukeaslanian.com/pricepal](https://lukeaslanian.com/pricepal/). Tap everyday
+groceries on the shelf, search for anything else, or paste a whole list. The receipt shows the
+cheapest store, what the list costs at the others, and what it would cost at two or three stores
+together. Tap a line on it to change how many you want or swap the product.
+
+It ends with a QR code that opens the list on your phone, and a barcode that has something to say
+about your groceries. Everything runs in your browser, and your lists stay there, separate from the
+terminal app's.
 
 To run it yourself, you need [Rust](https://rustup.rs) and [Trunk](https://trunkrs.dev):
 
@@ -167,6 +171,7 @@ uv run ruff check . && uv run ruff format .
 | `src/pricepal/sources/` | Downloading prices, with a module for each store |
 | `src/pricepal/data/` | The prices, updated daily |
 | `web/src/` | The web app, with the same modules in Rust |
+| `web/art/` | The web app's drawings |
 
 The search, totals and lists exist in both languages, so change them together. `cargo test` runs
 both and fails if any price, ranking or total differs. It needs uv to run the Python side.

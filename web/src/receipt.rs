@@ -4,19 +4,32 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use pricepal_web::basket::Plan;
+use pricepal_web::basket::{Line, Plan};
 use pricepal_web::codes::{barcode, qr, secret};
 use pricepal_web::models::{Store, money};
 
 use crate::browser;
-use crate::state::{State, names, short_date, store_class};
+use crate::note::{Note, SaveForm};
+use crate::state::{Notice, State, Trip, short_date, store_class, things};
 
-const TRIPS: [i64; 5] = [0, 300, 500, 1000, 2000];
-
+/// The right side of the page: the list, and what can be done with all of it.
 #[component]
 pub fn Receipt(state: State) -> impl IntoView {
-    let count = Memo::new(move |_| state.basket.read().lines.len());
-    let filled = move || count.get() > 0;
+    let filled = Memo::new(move |_| !state.basket.read().lines.is_empty());
+    let saving = RwSignal::new(false);
+    let share = move |_| {
+        let link = state.share_link();
+        spawn_local(async move {
+            if browser::share("Shopping list", &link).await {
+                return;
+            }
+            state.tell(if browser::copy(&link).await {
+                "Copied a link that opens this list".to_owned()
+            } else {
+                format!("Your link: {link}")
+            });
+        });
+    };
     let dates = {
         let shelves = state.shelves.get_value();
         let dates = || shelves.0.values().map(|shelf| shelf.catalog.as_of.as_str());
@@ -27,109 +40,315 @@ pub fn Receipt(state: State) -> impl IntoView {
         }
     };
     view! {
-        <section class="receipt" aria-labelledby="receipt-title">
-            <div class="slot" aria-hidden="true"></div>
-            <div class="shadow">
-                <div class="paper">
-                    <h2 id="receipt-title" tabindex="-1">
-                        "PricePal"
-                    </h2>
-                    <p class="date">{dates}</p>
-                    <Show
-                        when=filled
-                        fallback=|| {
-                            view! {
-                                <p class="blank">
-                                    "Nothing on your list yet."
-                                </p>
-                            }
+        <section class="mine" aria-labelledby="mine-title">
+            <div class="title">
+                <h2 id="mine-title">"Your list"</h2>
+                <Show when=move || filled.get()>
+                    <button
+                        type="button"
+                        aria-pressed=move || state.writing.get().to_string()
+                        on:click=move |_| {
+                            state.notice.set(Notice::default());
+                            state.writing.update(|writing| *writing = !*writing);
                         }
                     >
-                        <Verdict state />
-                        <ul>
-                            <For each=move || 0..count.get() key=|index| *index let:index>
-                                <ReceiptLine state index />
-                            </For>
-                        </ul>
-                        <Totals state />
-                    </Show>
-                    <Actions state />
-                    <Codes state />
+                        "Edit"
+                    </button>
+                    <button
+                        type="button"
+                        aria-pressed=move || saving.get().to_string()
+                        on:click=move |_| saving.update(|saving| *saving = !*saving)
+                    >
+                        "Save"
+                    </button>
+                    <button type="button" on:click=share>
+                        "Share"
+                    </button>
+                </Show>
+            </div>
+            <Show when=move || filled.get() && saving.get()>
+                <SaveForm state saving />
+            </Show>
+            <div class="receipt">
+                <div class="printer" aria-hidden="true"></div>
+                <div class="shadow">
+                    <div class="paper">
+                        <h3 id="receipt-title" tabindex="-1">
+                            "PricePal"
+                        </h3>
+                        <p class="date">{dates}</p>
+                        <Show
+                            when=move || filled.get() && !state.writing.get()
+                            fallback=move || view! { <Note state /> }
+                        >
+                            <Verdict state />
+                            <Show when=move || state.has_plan()>
+                                <EachStore state />
+                            </Show>
+                            <Lines state />
+                            <Rest state />
+                        </Show>
+                        <Codes state />
+                    </div>
                 </div>
             </div>
         </section>
     }
 }
 
-/// Where to go, and how many stops to make.
+/// Where to go, and how many stores to go to.
 #[component]
 fn Verdict(state: State) -> impl IntoView {
-    let verdict = move || {
-        let Some(plan) = state.plan.get() else {
-            return ("No store has any of this".to_owned(), String::new());
-        };
-        let advice = state.advice.read();
-        let mut notes = Vec::new();
-        if let [only] = plan.stores[..] {
-            let next = advice.singles.iter().find(|single| single.stores[0] != only);
-            if let Some(next) = next.filter(|next| next.missing == plan.missing) {
-                let less = money(next.cents - plan.cents);
-                notes.push(format!("{less} less than {}", next.stores[0].name()));
-            }
-            // Say why the plan stops at one store, when two would cost a little less.
-            let pair = advice.pair.as_ref().filter(|pair| pair.missing == plan.missing);
-            if let Some(less) = pair.map(|pair| plan.cents - pair.cents).filter(|less| *less > 0) {
-                notes.push(format!("A second stop saves {} more", money(less)));
-            }
-        } else if let Some(single) = advice.singles.first() {
-            let (saved, name) = (single.cents - plan.cents, single.stores[0].name());
-            if single.missing > plan.missing {
-                let more = single.missing - plan.missing;
-                notes.push(format!("{more} more of your list than {name} alone"));
-            } else if saved > 0 {
-                notes.push(format!("{} less than {name} alone", money(saved)));
-            }
+    let title = move || match (state.trip.get(), state.plan.read().as_ref()) {
+        (_, None) => state.why_no_plan(),
+        (Trip::At(_), Some(plan)) if state.advice.read().singles.first() != Some(plan) => {
+            "The store you picked"
         }
-        if plan.missing > 0 {
-            notes.push(format!("{} not sold there", plan.missing));
-        }
-        (format!("{} {}", names(&plan.stores), money(plan.cents)), notes.join("\n"))
+        _ => "Cheapest for these items",
     };
-    let stops =
-        [(0, "Best"), (1, "1 stop"), (2, "2 stops"), (3, "3 stops")].map(|(stops, name)| {
-            view! {
-                <button
-                    type="button"
-                    aria-pressed=move || (state.stops.get() == stops).to_string()
-                    on:click=move |_| state.stops.set(stops)
-                >
-                    {name}
-                </button>
+    // Each store in its own color, with the total beside it if there's only one.
+    let answer = move || {
+        let plan = state.plan.get()?;
+        let total = money(plan.cents);
+        let mark = |store: Store, text| {
+            view! { <span class=format!("mark {}", store_class(store))>{text}</span> " " }
+        };
+        Some(match plan.stores[..] {
+            [store] => mark(store, format!("{} {total}", store.name())).into_any(),
+            _ => {
+                let stores = plan.stores.iter().map(|&store| mark(store, store.name().to_owned()));
+                view! { <span class="marks">{stores.collect_view()}</span> <span>{total}</span> }
+                    .into_any()
             }
-        });
+        })
+    };
+    let notes = move || state.plan.read().as_ref().map(|plan| compare(state, plan).join("\n"));
     view! {
         <div class="verdict">
             <p role="status">
-                <Show when=move || state.plan.read().is_some()>
-                    <b>"Cheapest for these items"</b>
-                </Show>
-                <strong>{move || verdict().0}</strong>
-                <small>{move || verdict().1}</small>
+                <b>{title}</b>
+                <strong>{answer}</strong>
+                <small>{notes}</small>
             </p>
-            <div class="stops" role="group" aria-label="How many stores to visit">
-                {stops}
-            </div>
+            <Show when=move || state.has_plan()>
+                <div class="stops" role="group" aria-label="How many stores to go to">
+                    <Stops state trip=Trip::Cheapest />
+                    <Stops state trip=Trip::Two />
+                    <Stops state trip=Trip::Three />
+                </div>
+            </Show>
         </div>
     }
+}
+
+/// How a plan compares with the others.
+fn compare(state: State, plan: &Plan) -> Vec<String> {
+    let advice = state.advice.read();
+    let mut notes = Vec::new();
+    let other = match (&plan.stores[..], &advice.singles[..]) {
+        ([_], [first, next, ..]) if first == plan => Some((next, "")),
+        ([_], [first, ..]) if first != plan => Some((first, "")),
+        ([_, _, ..], [first, ..]) => Some((first, " alone")),
+        _ => None,
+    };
+    if let Some((other, alone)) = other {
+        let name = other.stores[0].name();
+        let (more, fewer) = (other.missing > plan.missing, other.missing < plan.missing);
+        if more && plan.stores.len() > 1 {
+            let found = things(other.missing - plan.missing);
+            notes.push(format!("{found} more than {name}{alone}"));
+        } else if !more && !fewer {
+            let word = if plan.cents > other.cents { "more" } else { "less" };
+            let cents = (plan.cents - other.cents).abs();
+            notes.push(if cents == 0 {
+                format!("the same as {name}{alone}")
+            } else {
+                format!("{} {word} than {name}{alone}", money(cents))
+            });
+        }
+    }
+    if plan.missing > 0 {
+        notes.push(format!("{} not sold there", things(plan.missing)));
+    }
+    notes
+}
+
+/// A choice of how many stores to go to, with what the list costs that way.
+#[component]
+fn Stops(state: State, trip: Trip) -> impl IntoView {
+    let (count, name) = match trip {
+        Trip::Cheapest | Trip::At(_) => (1, "1 store"),
+        Trip::Two => (2, "2 stores"),
+        Trip::Three => (3, "3 stores"),
+    };
+    let plan = Memo::new(move |_| {
+        let advice = state.advice.read();
+        match trip {
+            Trip::Cheapest | Trip::At(_) => advice.singles.first().cloned(),
+            Trip::Two => advice.pair.clone(),
+            Trip::Three => advice.trio.clone(),
+        }
+    });
+    let chosen = move || state.plan.read().as_ref().is_some_and(|plan| plan.stores.len() == count);
+    let total =
+        move || plan.read().as_ref().map_or("no cheaper".to_owned(), |plan| money(plan.cents));
+    view! {
+        <button
+            type="button"
+            aria-pressed=move || chosen().to_string()
+            disabled=move || plan.read().is_none()
+            on:click=move |_| state.trip.set(trip)
+        >
+            <b>{name}</b>
+            <span>{total}</span>
+        </button>
+    }
+}
+
+/// What the list costs at each store. Choosing one shows what to buy there.
+#[component]
+fn EachStore(state: State) -> impl IntoView {
+    let row = move |plan: Plan, most: i64, first: bool| {
+        let store = plan.stores[0];
+        let trip = if first { Trip::Cheapest } else { Trip::At(store) };
+        let share = format!("--share: {}", 100 * plan.cents / most.max(1));
+        let missing = (plan.missing > 0).then(|| match missing_label(state, &plan) {
+            Some(label) => format!("no {label}"),
+            None => format!("{} missing", plan.missing),
+        });
+        let prime = (state.prime.get() && store == Store::WholeFoods).then_some("with Prime");
+        let notes: Vec<_> = prime.map(str::to_owned).into_iter().chain(missing).collect();
+        let total = money(plan.cents);
+        let chosen = move || state.plan.read().as_ref() == Some(&plan);
+        view! {
+            <li>
+                <button
+                    type="button"
+                    class=store_class(store)
+                    style=share
+                    aria-pressed=move || chosen().to_string()
+                    on:click=move |_| state.trip.set(trip)
+                >
+                    <span>{store.name()} " " <small>{notes.join(", ")}</small></span>
+                    <span>{total}</span>
+                </button>
+            </li>
+        }
+    };
+    let rows = move || {
+        let singles = state.advice.get().singles;
+        let most = singles.iter().map(|plan| plan.cents).max().unwrap_or_default();
+        let rows = singles.into_iter().enumerate();
+        rows.map(|(place, plan)| row(plan, most, place == 0)).collect_view()
+    };
+    view! {
+        <h4>"Each store's total"</h4>
+        <ul class="each">{rows}</ul>
+    }
+}
+
+/// What a plan leaves out, if it's only one thing.
+fn missing_label(state: State, plan: &Plan) -> Option<String> {
+    let (basket, prime) = (state.basket.read(), state.prime.get());
+    let mut left = basket.lines.iter().filter(|line| line.cheapest(&plan.stores, prime).is_none());
+    let label = left.next()?.label.clone();
+    left.next().is_none().then_some(label)
+}
+
+/// What the receipt lists, in order.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Entry {
+    /// What to buy at this store comes next.
+    At(Store),
+    /// What none of the stores sell comes next.
+    NotSold,
+    Line(usize),
+}
+
+fn entries(state: State) -> Vec<Entry> {
+    let (basket, plan, prime) = (state.basket.read(), state.plan.read(), state.prime.get());
+    let stores = plan.as_ref().map_or(&[][..], |plan| &plan.stores);
+    let mut entries = Vec::new();
+    for store in stores.iter().copied().map(Some).chain([None]) {
+        let here = |line: &Line| line.cheapest(stores, prime).map(|(_, store)| store) == store;
+        let lines = basket.lines.iter().enumerate().filter(|(_, line)| here(line));
+        let lines: Vec<_> = lines.map(|(index, _)| Entry::Line(index)).collect();
+        match store {
+            _ if lines.is_empty() => {}
+            // With only one store, the top of the receipt says which.
+            Some(store) if stores.len() > 1 => entries.push(Entry::At(store)),
+            Some(_) => {}
+            None if stores.is_empty() => {}
+            None => entries.push(Entry::NotSold),
+        }
+        entries.extend(lines);
+    }
+    entries
+}
+
+/// What to buy, store by store.
+#[component]
+fn Lines(state: State) -> impl IntoView {
+    let entries = Memo::new(move |_| entries(state));
+    let total = move || state.plan.read().as_ref().map(|plan| money(plan.cents));
+    // What to buy at one store, and what it comes to.
+    let share = move |store: Store| {
+        let (basket, plan, prime) = (state.basket.read(), state.plan.read(), state.prime.get());
+        let stores = plan.as_ref().map_or(&[][..], |plan| &plan.stores);
+        let found = basket.lines.iter().filter_map(|line| line.cheapest(stores, prime));
+        found.filter(|(_, at)| *at == store).map(|(cents, _)| cents).sum()
+    };
+    view! {
+        <h4>
+            {move || things(state.basket.read().lines.len())}
+            <small>"Tap one to change it"</small>
+        </h4>
+        <ul class="lines">
+            <For each=move || entries.get() key=|entry| *entry let:entry>
+                {match entry {
+                    Entry::At(store) => {
+                        view! {
+                            <li class=format!("at {}", store_class(store))>
+                                <b>{store.name()}</b>
+                                <span class="price">{move || money(share(store))}</span>
+                            </li>
+                        }
+                            .into_any()
+                    }
+                    Entry::NotSold => {
+                        view! {
+                            <li class="at">
+                                <b>"Not sold there"</b>
+                            </li>
+                        }
+                            .into_any()
+                    }
+                    Entry::Line(index) => view! { <ReceiptLine state index /> }.into_any(),
+                }}
+            </For>
+        </ul>
+        <Show when=move || state.has_plan()>
+            <p class="total">
+                <b>"Total"</b>
+                <b>{total}</b>
+            </p>
+        </Show>
+    }
+}
+
+/// How many of a product to buy, and its name: "2 × Whole milk, 64 fl oz".
+fn times(line: &Line, store: Store) -> String {
+    let packs = line.packs(store) * i64::from(line.quantity);
+    let name = line.products[&store].full_name();
+    if packs > 1 { format!("{packs} × {name}") } else { name }
 }
 
 #[component]
 fn ReceiptLine(state: State, index: usize) -> impl IntoView {
     let line =
         Memo::new(move |_| state.basket.read().lines.get(index).cloned().unwrap_or_default());
-    let label = Memo::new(move |_| line.read().label.clone());
-    let quantity = Memo::new(move |_| line.read().quantity);
     let printing = move || state.printing.get() && index + 1 == state.basket.read().lines.len();
+    let open = Memo::new(move |_| state.open.get() == Some(index));
     let title = move || {
         let line = line.read();
         if line.prefer.is_empty() {
@@ -139,184 +358,122 @@ fn ReceiptLine(state: State, index: usize) -> impl IntoView {
         }
     };
     // What to buy, at the store the plan sends you to.
-    let buy = move || {
-        let (line, prime) = (line.read(), state.prime.get());
+    let buy = Memo::new(move |_| {
         let plan = state.plan.read();
         let stores = plan.as_ref().map_or(&[][..], |plan| &plan.stores);
-        let Some((total, store)) = line.cheapest(stores, prime) else {
-            let text = if line.products.is_empty() { "Not found" } else { "Not sold there" };
-            return view! { <p class="buy">{text}</p> }.into_any();
+        line.read().cheapest(stores, state.prime.get())
+    });
+    let product = move || {
+        let line = line.read();
+        let Some((_, store)) = buy.get() else {
+            let nowhere = line.products.is_empty();
+            return nowhere.then(|| "No store has this. Try other words.".into_any());
         };
-        let product = &line.products[&store];
-        let packs = line.packs(store) * i64::from(line.quantity);
-        let times = if packs > 1 { format!("{packs} × ") } else { String::new() };
-        let bargain = state.shelves.read_value().bargain(product);
-        view! {
-            <p class=format!("buy {}", store_class(store))>
-                <abbr title=store.name()>{store.code()}</abbr>
-                <span class="name">
-                    {format!("{times}{}", product.full_name())}
-                    {bargain.map(|note| view! { <em>{note}</em> })}
-                </span>
-                <span class="price">{money(total)}</span>
-            </p>
-        }
-        .into_any()
+        let bargain = state.shelves.read_value().bargain(&line.products[&store]);
+        let name = times(&line, store);
+        Some(view! { {name} {bargain.map(|note| view! { <em>{note}</em> })} }.into_any())
     };
-    let everywhere = move || {
-        let (line, stores, prime) = (line.read(), state.stores.read(), state.prime.get());
-        let cheapest = line.cheapest(&stores, prime).map(|(cents, _)| cents);
-        let prices = stores.iter().filter_map(|&store| {
-            let total = line.total(store, prime)?;
-            let name = line.products[&store].full_name();
-            Some(view! {
-                <span
-                    class=store_class(store)
-                    class:cheapest=Some(total) == cheapest
-                    title=format!("{}: {name}", store.name())
-                >
-                    <abbr title=store.name()>{store.code()}</abbr>
-                    " "
-                    {money(total)}
+    // Whether another store has it for less.
+    let less = move || {
+        let (cents, store) = line.read().cheapest(&state.stores.read(), state.prime.get())?;
+        buy.get().is_none_or(|(now, _)| cents < now).then(|| {
+            view! {
+                <span class=format!("less {}", store_class(store))>
+                    {format!("{} at {}", money(cents), store.name())}
                 </span>
-            })
-        });
-        prices.collect_view()
+            }
+        })
     };
-    let set_quantity =
-        move |quantity: u32| state.change_line(index, |line| line.quantity = quantity.max(1));
+    let toggle = move |_| state.open.set((!open.get_untracked()).then_some(index));
     view! {
-        <li class:printing=printing>
-            <h3>{title}</h3>
-            {buy}
-            <p class="everywhere">{everywhere}</p>
-            <div class="edit">
-                <button
-                    type="button"
-                    aria-label=move || format!("Fewer {}", label.read())
-                    disabled=move || quantity.get() == 1
-                    on:click=move |_| set_quantity(quantity.get_untracked() - 1)
-                >
-                    "−"
-                </button>
-                <span aria-label="Quantity">{quantity}</span>
-                <button
-                    type="button"
-                    aria-label=move || format!("More {}", label.read())
-                    on:click=move |_| set_quantity(quantity.get_untracked().saturating_add(1))
-                >
-                    "+"
-                </button>
-                <button
-                    type="button"
-                    aria-label=move || format!("Change {}", label.read())
-                    on:click=move |_| state.changing.set(Some(index))
-                >
-                    "Change"
-                </button>
-                <button
-                    type="button"
-                    aria-label=move || format!("Remove {}", label.read())
-                    on:click=move |_| {
-                        state
-                            .change_basket(|basket| {
-                                basket.lines.remove(index);
-                            })
-                    }
-                >
-                    "Remove"
-                </button>
-            </div>
+        <li class:printing=printing class:open=open>
+            <button
+                type="button"
+                class="line"
+                aria-expanded=move || open.get().to_string()
+                on:click=toggle
+            >
+                <b>{title}</b>
+                <span class="price">{move || buy.get().map(|(cents, _)| money(cents))}</span>
+                <small>{product} {less}</small>
+            </button>
+            <Show when=move || open.get()>
+                <Details state index line />
+            </Show>
         </li>
     }
 }
 
-/// The whole basket at every store, and at the best two and three.
+/// How much to buy, and what it costs everywhere.
 #[component]
-fn Totals(state: State) -> impl IntoView {
-    let row = move |plan: Plan, title: Option<&str>| {
-        let followed = state.plan.read().as_ref() == Some(&plan);
-        let stores = names(&plan.stores);
-        let name = title.map_or(stores.clone(), |title| format!("{title}: {stores}"));
-        let class = plan.stores.first().filter(|_| title.is_none()).map_or("", |s| store_class(*s));
-        let prime = state.prime.get() && title.is_none() && plan.stores == [Store::WholeFoods];
-        let mut notes = Vec::new();
-        if prime {
-            notes.push("with\u{a0}Prime".to_owned());
-        }
-        if plan.missing > 0 {
-            notes.push(format!("{}\u{a0}missing", plan.missing));
-        }
-        view! {
-            <div class=class class:followed=followed>
-                <dt>{name} <small>{notes.join(", ")}</small></dt>
-                <dd>{money(plan.cents)}</dd>
-            </div>
-        }
-    };
-    let rows = move || {
-        let advice = state.advice.get();
-        let mut rows: Vec<_> = advice.singles.into_iter().map(|plan| row(plan, None)).collect();
-        rows.extend(advice.pair.map(|plan| row(plan, Some("Best two"))));
-        rows.extend(advice.trio.map(|plan| row(plan, Some("Best three"))));
-        rows.collect_view()
-    };
-    let options = TRIPS.map(|cents| {
-        let text = if cents == 0 { "anything".to_owned() } else { money(cents) };
-        view! {
-            <option value=cents.to_string() selected=move || state.trip.get() == cents>
-                {text}
-            </option>
-        }
-    });
-    let set_trip = move |event| {
-        if let Ok(cents) = event_target_value(&event).parse() {
-            state.trip.set(cents);
-        }
+fn Details(state: State, index: usize, line: Memo<Line>) -> impl IntoView {
+    let quantity = Memo::new(move |_| line.read().quantity);
+    let set_quantity =
+        move |quantity: u32| state.change_line(index, |line| line.quantity = quantity.max(1));
+    let everywhere = move || {
+        let (line, stores, prime) = (line.read(), state.stores.read(), state.prime.get());
+        let mut prices: Vec<(i64, Store)> =
+            stores.iter().filter_map(|&store| Some((line.total(store, prime)?, store))).collect();
+        prices.sort_by_key(|(cents, _)| *cents);
+        let least = prices.first().map(|(cents, _)| *cents);
+        let row = |(cents, store): (i64, Store)| {
+            view! {
+                <li class=store_class(store) class:cheapest=Some(cents) == least>
+                    <b>{store.name()}</b>
+                    <span class="price">{money(cents)}</span>
+                    <small>{times(&line, store)}</small>
+                </li>
+            }
+        };
+        prices.into_iter().map(row).collect_view()
     };
     view! {
-        <div class="totals">
-            <dl>{rows}</dl>
-            <label>
-                "Another stop is worth it if it saves " <select on:change=set_trip>{options}</select>
-            </label>
+        <div class="details">
+            <div class="edit">
+                <span class="count">
+                    <button
+                        type="button"
+                        aria-label="Fewer"
+                        disabled=move || quantity.get() == 1
+                        on:click=move |_| set_quantity(quantity.get_untracked() - 1)
+                    >
+                        "−"
+                    </button>
+                    <span aria-label="Quantity">{quantity}</span>
+                    <button
+                        type="button"
+                        aria-label="More"
+                        on:click=move |_| set_quantity(quantity.get_untracked().saturating_add(1))
+                    >
+                        "+"
+                    </button>
+                </span>
+                <button type="button" on:click=move |_| state.changing.set(Some(index))>
+                    "Swap"
+                </button>
+                <button type="button" on:click=move |_| state.remove(index)>
+                    "Remove"
+                </button>
+            </div>
+            <ul>{everywhere}</ul>
         </div>
     }
 }
 
+/// What people need least often.
 #[component]
-fn Actions(state: State) -> impl IntoView {
-    let filled = move || !state.basket.read().lines.is_empty();
-    let share = move |_| {
-        let link = state.share_link();
-        spawn_local(async move {
-            let notice = if browser::copy(&link).await {
-                "Copied a link that opens this list.".to_owned()
-            } else {
-                format!("Your link: {link}")
-            };
-            state.notice.set(notice);
-        });
-    };
+fn Rest(state: State) -> impl IntoView {
     view! {
         <div class="actions">
+            <button type="button" on:click=move |_| state.start_over()>
+                "Start over"
+            </button>
+            <button type="button" on:click=move |_| state.export()>
+                "Export CSV"
+            </button>
             <Show when=move || !state.undo.read().is_empty()>
                 <button type="button" on:click=move |_| state.undo()>
                     "Undo"
-                </button>
-            </Show>
-            <Show when=filled>
-                <button type="button" on:click=share>
-                    "Copy link"
-                </button>
-                <button type="button" on:click=move |_| state.export()>
-                    "Export CSV"
-                </button>
-                <button
-                    type="button"
-                    on:click=move |_| state.change_basket(|basket| basket.lines.clear())
-                >
-                    "Empty basket"
                 </button>
             </Show>
         </div>
@@ -332,7 +489,7 @@ fn Codes(state: State) -> impl IntoView {
         }
         let Some((path, size)) = qr(&state.share_link()) else {
             let text = "This list is too long for a QR code. Copy its link instead.";
-            return Some(view! { <p class="note">{text}</p> }.into_any());
+            return Some(view! { <p>{text}</p> }.into_any());
         };
         // Leave the quiet zone that scanners need, and room for long lists to stay readable.
         let view_box = format!("-4 -4 {0} {0}", size + 8);

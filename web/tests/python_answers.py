@@ -88,6 +88,12 @@ def bargains():
     }
 
 
+def advice(prime):
+    found = asdict(basket.advice(stores, prime))
+    del found["best"]  # Only the terminal app weighs up whether another stop is worth the trip.
+    return found
+
+
 queries = QUERIES.split("|")
 basket = Basket(shopping_list.to_lines(shopping_list.parse(LIST), indexes, products))
 basket.lines += shopping_list.to_lines(
@@ -113,10 +119,7 @@ with tempfile.TemporaryDirectory() as folder:
         "link": link,
         "basket": saved.read_text(encoding="utf-8"),
         "csv": exported.read_bytes().decode(),
-        "advice": [
-            asdict(basket.advice(stores, prime, trip))
-            for prime, trip in ((False, 0), (True, 500), (False, 100_000))
-        ],
+        "advice": [advice(prime) for prime in (False, True)],
         "bargains": bargains(),
     }
 sys.stdout.reconfigure(encoding="utf-8")
