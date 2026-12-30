@@ -1,24 +1,53 @@
 //! The few things the app needs from the browser itself.
 
-use gloo_net::http::Request;
+use js_sys::{Array, Promise, Uint8Array};
 use leptos::prelude::{document, window};
+use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{
-    Blob, BlobPropertyBag, HtmlAnchorElement, HtmlElement, RequestCache, ShareData, Storage, Url,
-};
+use web_sys::{Blob, BlobPropertyBag, HtmlAnchorElement, HtmlElement, ShareData, Storage, Url};
 
-pub async fn fetch(address: &str) -> Result<String, String> {
-    // Check for newer prices each time, but don't download them again if they haven't changed.
-    let response = Request::get(address)
-        .cache(RequestCache::NoCache)
-        .send()
-        .await
-        .map_err(|error| error.to_string())?;
-    if !response.ok() {
-        return Err(format!("{address} returned error {}", response.status()));
+#[wasm_bindgen]
+extern "C" {
+    /// The page starts downloading these before the app has arrived. See index.html.
+    #[wasm_bindgen(thread_local_v2, js_name = files)]
+    static FILES: Promise;
+}
+
+/// What a store's prices are, and how they've changed.
+pub struct Files {
+    pub store: String,
+    prices: Promise,
+    history: Promise,
+}
+
+fn problem(error: JsValue) -> String {
+    let message = error.dyn_ref::<js_sys::Error>().map(|error| String::from(error.message()));
+    message.unwrap_or_else(|| "Try again later.".to_owned())
+}
+
+async fn read_file(file: Promise) -> Result<Vec<u8>, String> {
+    let bytes = JsFuture::from(file).await.map_err(problem)?;
+    Ok(Uint8Array::new(&bytes).to_vec())
+}
+
+/// Every store's files, once it's known which stores there are.
+pub async fn files() -> Result<Vec<Files>, String> {
+    let stores = JsFuture::from(FILES.with(Promise::clone)).await.map_err(problem)?;
+    let files = |store: JsValue| {
+        let [store, prices, history] = [0, 1, 2].map(|at| Array::from(&store).get(at));
+        let (prices, history) = (prices.unchecked_into(), history.unchecked_into());
+        Files { store: store.as_string().unwrap_or_default(), prices, history }
+    };
+    Ok(Array::from(&stores).iter().map(files).collect())
+}
+
+impl Files {
+    pub async fn read(self) -> Result<(Vec<u8>, Vec<u8>), String> {
+        // The app works without the history, so don't mind if it's missing.
+        let history = read_file(self.history).await.unwrap_or_default();
+        Ok((read_file(self.prices).await?, history))
     }
-    response.text().await.map_err(|error| error.to_string())
 }
 
 /// Today's date where the user is, as YYYY-MM-DD.
@@ -109,7 +138,7 @@ pub fn has_mouse() -> bool {
 pub fn download(name: &str, text: &str) -> Result<(), JsValue> {
     let options = BlobPropertyBag::new();
     options.set_type("text/csv;charset=utf-8");
-    let parts = js_sys::Array::of1(&text.into());
+    let parts = Array::of1(&text.into());
     let address = Url::create_object_url_with_blob(&Blob::new_with_str_sequence_and_options(
         &parts, &options,
     )?)?;

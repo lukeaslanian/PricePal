@@ -58,25 +58,24 @@ static PYTHON: LazyLock<Answers> = LazyLock::new(|| {
     serde_json::from_slice(&output.stdout).unwrap()
 });
 
-static SHELVES: LazyLock<BTreeMap<Store, (Catalog, SearchIndex)>> = LazyLock::new(|| {
+static SHELVES: LazyLock<BTreeMap<Store, SearchIndex>> = LazyLock::new(|| {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/pricepal/data");
     let load = |store: Store| {
         let path = folder.join(format!("{}.json", store.code().to_lowercase()));
         // An early date, so that no sale has ended.
-        let catalog = Catalog::parse(&fs::read_to_string(path).ok()?, "2000-01-01").unwrap();
-        let index = SearchIndex::new(&catalog.products);
-        Some((store, (catalog, index)))
+        let catalog = Catalog::parse(&fs::read(path).ok()?, "2000-01-01").unwrap();
+        Some((store, SearchIndex::new(catalog.products)))
     };
     Store::ALL.into_iter().filter_map(load).collect()
 });
 
 fn indexes() -> BTreeMap<Store, &'static SearchIndex> {
-    SHELVES.iter().map(|(store, (_, index))| (*store, index)).collect()
+    SHELVES.iter().map(|(store, index)| (*store, index)).collect()
 }
 
 fn basket() -> Basket {
     let find = |store, sku: &str| {
-        let products = &SHELVES.get(&store)?.0.products;
+        let products = &SHELVES.get(&store)?.products;
         products.iter().find(|product| product.sku == sku).cloned()
     };
     let line = |item| shopping_list::to_line(item, &indexes(), find);
@@ -95,10 +94,10 @@ fn row_skus(rows: Vec<Row>) -> Vec<Skus> {
 #[test]
 fn products() {
     assert_eq!(SHELVES.len(), PYTHON.products.len());
-    for (store, (catalog, _)) in SHELVES.iter() {
+    for (store, index) in SHELVES.iter() {
         let expected = &PYTHON.products[store];
-        assert_eq!(catalog.products.len(), expected.len());
-        for (product, answer) in catalog.products.iter().zip(expected) {
+        assert_eq!(index.products.len(), expected.len());
+        for (product, answer) in index.products.iter().zip(expected) {
             let ours = [
                 product.full_name(),
                 product.price_text(false),
@@ -176,7 +175,7 @@ fn rows_added_from_search_match_again() {
 fn bargains() {
     let Bargains { prices, today, answers } = &PYTHON.bargains;
     let history = History { prices: prices.clone() };
-    let products = &SHELVES[&Store::TraderJoes].0.products;
+    let products = &SHELVES[&Store::TraderJoes].products;
     assert!(answers.iter().filter(|answer| !answer.is_empty()).count() > 5);
     for (product, answer) in products.iter().zip(answers) {
         assert_eq!(&history.bargain(product, today).unwrap_or_default(), answer);

@@ -3,7 +3,7 @@ use pricepal_web::catalog::Catalog;
 use pricepal_web::codes::{barcode, qr, secret};
 use pricepal_web::models::{Store, money};
 
-const CATALOG: &str = r#"{"store": "WF", "location_id": "1", "location": "Here",
+const CATALOG: &[u8] = br#"{"store": "WF", "location_id": "1", "location": "Here",
     "as_of": "2026-12-27", "products": [{"name": "Oats", "cents": 200, "sku": "b1",
     "regular_cents": 300, "prime_cents": 180, "sale_ends": "2026-12-30"}]}"#;
 const SAVED: &str = r#"{"version": 1, "lines": [{"label": "oats", "quantity": 2, "tj": null,

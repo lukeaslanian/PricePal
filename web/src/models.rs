@@ -1,8 +1,5 @@
 //! Products and prices. All money is held as whole cents so totals never drift.
 
-use std::sync::LazyLock;
-
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 /// Every store PricePal knows, in the order they're shown.
@@ -115,45 +112,101 @@ impl Unit {
     }
 }
 
-struct SizePattern {
-    pattern: Regex,
-    unit: Unit,
-    factor: f64,
-    /// Only count it at the end of a phrase, because "20g Protein" is nutrition, not size.
-    ends_phrase: bool,
+/// What a unit is measured in, and how much of that it is.
+fn unit(name: &str) -> Option<(Unit, f64)> {
+    Some(match name {
+        "fz" | "floz" => (Unit::FluidOunce, 1.0),
+        "oz" | "ounce" | "ounces" => (Unit::Ounce, 1.0),
+        "lb" | "lbs" | "pound" | "pounds" => (Unit::Ounce, 16.0),
+        "gl" | "gal" | "gallon" | "gallons" => (Unit::FluidOunce, 128.0),
+        "qt" | "quart" | "quarts" => (Unit::FluidOunce, 32.0),
+        "pt" | "pint" | "pints" => (Unit::FluidOunce, 16.0),
+        "ml" => (Unit::FluidOunce, 1.0 / 29.5735),
+        "l" | "lt" | "liter" | "liters" => (Unit::FluidOunce, 33.814),
+        "g" | "gr" | "gram" | "grams" => (Unit::Ounce, 1.0 / 28.3495),
+        "ct" | "count" | "each" => (Unit::Count, 1.0),
+        "doz" | "dozen" => (Unit::Count, 12.0),
+        _ => return None,
+    })
 }
 
-static SIZES: LazyLock<Vec<SizePattern>> = LazyLock::new(|| {
-    [
-        (r"fl\.? ?oz|fz", Unit::FluidOunce, 1.0),
-        (r"ounces?|oz", Unit::Ounce, 1.0),
-        (r"pounds?|lbs?", Unit::Ounce, 16.0),
-        (r"gallons?|gl|gal", Unit::FluidOunce, 128.0),
-        (r"quarts?|qt", Unit::FluidOunce, 32.0),
-        (r"pints?|pt", Unit::FluidOunce, 16.0),
-        (r"ml", Unit::FluidOunce, 1.0 / 29.5735),
-        (r"liters?|lt|l", Unit::FluidOunce, 33.814),
-        (r"grams?|gr|g", Unit::Ounce, 1.0 / 28.3495),
-        (r"count|ct|each", Unit::Count, 1.0),
-        (r"doz(?:en)?", Unit::Count, 12.0),
-    ]
-    .into_iter()
-    .map(|(names, unit, factor)| SizePattern {
-        pattern: regex(&format!(r"(?i)(\d+(?:\.\d+)?)[ -]?(?:{names})\b")),
-        unit,
-        factor,
-        ends_phrase: names.starts_with("grams"),
-    })
-    .collect()
-});
-static MULTIPACK: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"(?i)(\d+) ?-?(?:pk|packs?)\b|\bpack of (\d+)\b"));
-static TIMES: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"(?i)\b(\d+) ?x ?[\d.]+ ?(?:fl|oz|fz|ml)\b"));
 const BIGGEST_CAN: f64 = 20.0; // fl oz
 
-pub(crate) fn regex(pattern: &str) -> Regex {
-    Regex::new(pattern).expect("the pattern is valid")
+/// Whether a letter or digit would join onto this to make one word.
+pub(crate) fn in_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Split off the word, or part of one, that some text starts with.
+fn split_word(text: &str) -> (&str, &str) {
+    text.split_at(text.find(|c| !in_word(c)).unwrap_or(text.len()))
+}
+
+/// Split off the unit that some text starts with, in lower case: "oz", or "floz" for "Fl. Oz".
+pub(crate) fn split_unit(text: &str) -> (String, &str) {
+    let (word, rest) = split_word(text);
+    if word.eq_ignore_ascii_case("fl") {
+        let (ounces, after) = split_word(skip(skip(rest, '.'), ' '));
+        if ounces.eq_ignore_ascii_case("oz") {
+            return ("floz".to_owned(), after);
+        }
+    }
+    (word.to_ascii_lowercase(), rest)
+}
+
+/// Leave out the first letter if it's this one.
+pub(crate) fn skip(text: &str, first: char) -> &str {
+    text.strip_prefix(first).unwrap_or(text)
+}
+
+/// Split off the digits that some text starts with, and what's after the point: 12, or 1.5.
+pub(crate) fn split_number(text: &str) -> (&str, &str) {
+    let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
+    let whole = digits(text);
+    let parts = text[whole..].strip_prefix('.').map_or(0, digits);
+    text.split_at(if parts > 0 { whole + 1 + parts } else { whole })
+}
+
+/// Find each run of digits in some text: where it starts, the digits, and what follows.
+fn whole_numbers(text: &str) -> impl Iterator<Item = (usize, &str, &str)> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let start = at + text[at..].find(|c: char| c.is_ascii_digit())?;
+        let count = text[start..].bytes().take_while(u8::is_ascii_digit).count();
+        at = start + count;
+        Some((start, &text[start..at], &text[at..]))
+    })
+}
+
+fn starts_word(text: &str, at: usize) -> bool {
+    !text[..at].ends_with(in_word)
+}
+
+/// How many there are, in "4 x 250 ml".
+fn times(name: &str) -> Option<&str> {
+    whole_numbers(name).find_map(|(at, count, rest)| {
+        let size = skip(skip(rest, ' ').strip_prefix(['x', 'X'])?, ' ');
+        let after = size.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+        let (unit, _) = split_word(skip(after, ' '));
+        let known = ["fl", "oz", "fz", "ml"].iter().any(|known| unit.eq_ignore_ascii_case(known));
+        (known && after.len() < size.len() && starts_word(name, at)).then_some(count)
+    })
+}
+
+/// How many there are, in "Soda 4PK" or "Pack of 4".
+fn multipack(name: &str) -> Option<&str> {
+    let after = whole_numbers(name).find_map(|(at, count, rest)| {
+        let (word, _) = split_word(skip(skip(rest, ' '), '-'));
+        let pack = ["pk", "pack", "packs"].iter().any(|pack| word.eq_ignore_ascii_case(pack));
+        pack.then_some((at, count))
+    });
+    let before = whole_numbers(name).find_map(|(at, count, rest)| {
+        const PACK_OF: &str = "pack of ";
+        let start = at.checked_sub(PACK_OF.len())?;
+        let pack = name.get(start..at)?.eq_ignore_ascii_case(PACK_OF);
+        (pack && starts_word(name, start) && !rest.starts_with(in_word)).then_some((start, count))
+    });
+    after.into_iter().chain(before).min().map(|(_, count)| count)
 }
 
 /// Find the package size in a product name.
@@ -161,28 +214,38 @@ pub(crate) fn regex(pattern: &str) -> Regex {
 /// "Soda 4PK, 12 fl oz" is four 12 fl oz cans. Returns `None` when there is no size, or when it's
 /// unclear: in "Yogurt 4 Pack, 16 oz" the 16 oz could be one tub or all four.
 pub fn parse_size(name: &str) -> Option<(f64, Unit)> {
-    let mut sizes = SIZES.iter().flat_map(|size| {
-        size.pattern
-            .captures_iter(name)
-            .filter(|found| {
-                let rest = &name[found.get_match().end()..];
-                let rest = rest.strip_prefix(' ').unwrap_or(rest);
-                !size.ends_phrase || rest.is_empty() || rest.starts_with([',', ')'])
-            })
-            .filter_map(|found| Some((found[1].parse::<f64>().ok()? * size.factor, size.unit)))
-    });
-    let (mut amount, unit) = sizes.next()?;
-    // "Eggs 12 Count, 12 ct" only says it twice.
-    if sizes.any(|other| other != (amount, unit)) {
-        return None;
+    let mut found = None;
+    let mut rest = name;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
+        let (number, after) = split_number(&rest[start..]);
+        let (word, after) = split_unit(after.strip_prefix([' ', '-']).unwrap_or(after));
+        let Some((unit, each)) = unit(&word) else {
+            // The number may still be the end of one, as the 5 is in "1.2.5 oz".
+            rest = rest[start..].trim_start_matches(|c: char| c.is_ascii_digit());
+            continue;
+        };
+        rest = after;
+        // Only count grams at the end of a phrase, because "20g Protein" is nutrition, not size.
+        let next = skip(after, ' ');
+        let ends_phrase = next.is_empty() || next.starts_with([',', ')']);
+        if ["g", "gr", "gram", "grams"].contains(&word.as_str()) && !ends_phrase {
+            continue;
+        }
+        let size = (number.parse::<f64>().ok()? * each, unit);
+        // "Eggs 12 Count, 12 ct" only says it twice.
+        if found.is_some_and(|found| found != size) {
+            return None;
+        }
+        found = Some(size);
     }
-    if let Some(times) = TIMES.captures(name) {
-        amount *= times[1].parse::<f64>().ok()?; // "4 x 250 ml"
-    } else if let Some(pack) = MULTIPACK.captures(name) {
+    let (mut amount, unit) = found?;
+    if let Some(count) = times(name) {
+        amount *= count.parse::<f64>().ok()?;
+    } else if let Some(count) = multipack(name) {
         if unit != Unit::FluidOunce || amount > BIGGEST_CAN {
             return None;
         }
-        amount *= pack.get(1).or(pack.get(2))?.as_str().parse::<f64>().ok()?;
+        amount *= count.parse::<f64>().ok()?;
     }
     (amount > 0.0).then_some((amount, unit))
 }

@@ -15,8 +15,8 @@ pub struct Catalog {
 
 impl Catalog {
     /// Read a catalog, putting products back to their regular price once their sale is over.
-    pub fn parse(text: &str, today: &str) -> Result<Self, serde_json::Error> {
-        let mut catalog: Self = serde_json::from_str(text)?;
+    pub fn parse(json: &[u8], today: &str) -> Result<Self, serde_json::Error> {
+        let mut catalog: Self = serde_json::from_slice(json)?;
         for product in &mut catalog.products {
             product.store = catalog.store;
             let ended = !product.sale_ends.is_empty() && product.sale_ends.as_str() < today;

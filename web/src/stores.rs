@@ -10,7 +10,7 @@ pub fn Stores(state: State) -> impl IntoView {
     let shelves = state.shelves.get_value();
     let stores = shelves.0.iter().map(|(&store, shelf)| {
         // "Washington - Union Market District" is long, and the city is the same for them all.
-        let place = shelf.catalog.location.rsplit(" - ").next().unwrap_or_default().to_owned();
+        let place = shelf.location.rsplit(" - ").next().unwrap_or_default().to_owned();
         view! { <Bag state store place /> }
     });
     view! {

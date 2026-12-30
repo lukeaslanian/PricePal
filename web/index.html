@@ -8,6 +8,26 @@
     <meta name="theme-color" content="#ddd5f3" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#1d241d" media="(prefers-color-scheme: dark)" />
     <title>PricePal: find the cheapest store for your shopping list</title>
+    <script>
+      // Start downloading the prices now, without waiting for the app that reads them.
+      const live = "https://raw.githubusercontent.com/lukeaslanian/PricePal/master/src/pricepal/data/";
+      const get = async (folder, file) => {
+        const reply = await fetch(folder + file);
+        if (!reply.ok) throw Error(`${file} returned error ${reply.status}`);
+        return reply.arrayBuffer();
+      };
+      // A daily job puts new prices there. The copies published with the app are only spares.
+      const spare = (file) => get("data/", file);
+      const file = ["localhost", "127.0.0.1"].includes(location.hostname)
+        ? spare
+        : (name) => get(live, name).catch(() => spare(name));
+      const files = file("stores.json").then((stores) =>
+        JSON.parse(new TextDecoder().decode(stores)).map((store) => {
+          const name = `${store.toLowerCase()}.json`;
+          return [store, file(name), file(`history/${name}`)];
+        }),
+      );
+    </script>
     <link data-trunk rel="icon" href="icon.svg" />
     <link data-trunk rel="css" href="style.css" />
     <link data-trunk rel="copy-dir" href="fonts" />
@@ -15,7 +35,7 @@
     <link rel="apple-touch-icon" href="touch-icon.png" />
     <link rel="preload" href="fonts/fraunces.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="fonts/libre-franklin.woff2" as="font" type="font/woff2" crossorigin />
-    <link data-trunk rel="rust" data-bin="pricepal-web" />
+    <link data-trunk rel="rust" data-bin="pricepal-web" data-integrity="none" />
     <link data-trunk rel="copy-dir" href="../src/pricepal/data" />
   </head>
   <body>

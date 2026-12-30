@@ -6,42 +6,86 @@
 //! "bread {TJ:12345 LD:67890 HM:-}".
 
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
-
-use regex::Regex;
 
 use crate::basket::Line;
-use crate::models::{Product, Store, regex};
+use crate::models::{Product, Store, in_word};
 use crate::search::{ORGANIC, STORE_BRAND, SearchIndex, asked_size};
 
-static BULLET: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"^(?:(?:[-*•–]|\[[ xX]?\]|\d+[.)] )\s*)+"));
-static PICKED: LazyLock<Regex> = LazyLock::new(|| regex(r"\{([^}]*)\}\s*$"));
-static PREFER: LazyLock<Regex> = LazyLock::new(|| regex(r"\[([^\]]*)\]\s*$"));
-static TIMES_AFTER: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\s+[x×]\s?(\d{1,3})$"));
-static TIMES_BEFORE: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"(?i)^(\d{1,3})(?:\s?[x×]\s+|\s+)(.+)$"));
-static EGGS: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\beggs?$"));
-static DOZEN: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)^(?:(?:a|one|1) )?dozen "));
 /// In place of a product number, when a store was left out by hand.
 const NONE: &str = "-";
 
 /// An item, with the product number picked at each store.
 pub type Item = (Line, BTreeMap<Store, String>);
 
-/// Take what a pattern found off the end of the text, returning its first group.
-fn take_end<'a>(text: &mut &'a str, pattern: &Regex) -> Option<&'a str> {
-    let found = pattern.captures(text)?;
-    let group = found.get(1)?.as_str();
-    *text = text[..found.get_match().start()].trim();
-    Some(group)
+/// Take bullets, boxes and numbers off the start, as in "- [ ] milk" and "1. milk".
+fn without_bullets(mut text: &str) -> &str {
+    loop {
+        let number = text.trim_start_matches(|c: char| c.is_ascii_digit());
+        let rest = if number.len() < text.len() {
+            number.strip_prefix(". ").or_else(|| number.strip_prefix(") "))
+        } else {
+            let bullets = ["-", "*", "•", "–", "[ ]", "[x]", "[X]", "[]"];
+            bullets.iter().find_map(|bullet| text.strip_prefix(bullet))
+        };
+        match rest {
+            Some(rest) => text = rest.trim_start(),
+            None => return text,
+        }
+    }
+}
+
+/// Take what's in brackets off the end of the text.
+fn take_end<'a>(text: &mut &'a str, open: char, close: char) -> Option<&'a str> {
+    let inside = text.trim_end().strip_suffix(close)?;
+    let last = inside.rfind(close).map_or(0, |at| at + 1);
+    let start = last + inside[last..].find(open)?;
+    *text = text[..start].trim();
+    Some(&inside[start + 1..])
+}
+
+/// Take a count such as "x3" off the end of the text.
+fn take_times<'a>(text: &mut &'a str) -> Option<&'a str> {
+    let rest = text.trim_end_matches(|c: char| c.is_ascii_digit());
+    let count = &text[rest.len()..];
+    let rest = rest.strip_suffix(char::is_whitespace).unwrap_or(rest);
+    let rest = rest.strip_suffix(['x', 'X', '×'])?;
+    if !(1..=3).contains(&count.len()) || !rest.ends_with(char::is_whitespace) {
+        return None;
+    }
+    *text = rest.trim();
+    Some(count)
+}
+
+/// Split "2 milk", "2x milk" or "2 x milk" into the count and the rest.
+fn split_times(text: &str) -> Option<(&str, &str)> {
+    let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let count = &text[..text.len() - rest.len()];
+    let after = rest.strip_prefix(char::is_whitespace).unwrap_or(rest);
+    let after = after.strip_prefix(['x', 'X', '×']).unwrap_or(rest);
+    let after = if after.starts_with(char::is_whitespace) { after } else { rest };
+    let item = after.trim_start();
+    let split = (1..=3).contains(&count.len()) && !item.is_empty() && item.len() < after.len();
+    split.then_some((count, item))
+}
+
+fn is_eggs(text: &str) -> bool {
+    let last = text.rsplit(|c| !in_word(c)).next().unwrap_or_default();
+    last.eq_ignore_ascii_case("egg") || last.eq_ignore_ascii_case("eggs")
+}
+
+/// Leave out "dozen", because eggs come by the dozen anyway.
+fn without_dozen(text: &str) -> &str {
+    let starts = ["dozen ", "a dozen ", "one dozen ", "1 dozen "];
+    let known = |start: &&&str| {
+        text.get(..start.len()).is_some_and(|found| found.eq_ignore_ascii_case(start))
+    };
+    starts.iter().find(known).map_or(text, |start| &text[start.len()..])
 }
 
 fn parse_item(text: &str) -> Option<Item> {
-    let text = text.trim();
-    let mut text = text[BULLET.find(text).map_or(0, |found| found.end())..].trim();
+    let mut text = without_bullets(text.trim()).trim();
     let mut picked = BTreeMap::new();
-    for each in take_end(&mut text, &PICKED).unwrap_or_default().split_whitespace() {
+    for each in take_end(&mut text, '{', '}').unwrap_or_default().split_whitespace() {
         if let Some((code, sku)) = each.split_once(':')
             && let Some(store) = Store::from_code(code)
             && !sku.is_empty()
@@ -49,26 +93,25 @@ fn parse_item(text: &str) -> Option<Item> {
             picked.insert(store, sku.to_owned());
         }
     }
-    let prefer = take_end(&mut text, &PREFER).unwrap_or_default();
+    let prefer = take_end(&mut text, '[', ']').unwrap_or_default();
     let mut prefer = prefer.split_whitespace().collect::<Vec<_>>().join(" ");
     if [ORGANIC, STORE_BRAND].contains(&prefer.to_lowercase().as_str()) {
         prefer = prefer.to_lowercase();
     }
     let mut quantity: u32 = 1;
-    if let Some(times) = take_end(&mut text, &TIMES_AFTER) {
+    if let Some(times) = take_times(&mut text) {
         quantity = times.parse().ok()?;
-    } else if let Some(found) = TIMES_BEFORE.captures(text) {
-        let (_, [times, rest]) = found.extract();
-        if asked_size(text).0.is_none() {
-            text = rest.trim();
-            quantity = times.parse().ok()?;
-            if EGGS.is_match(text) && quantity >= 6 {
-                quantity = quantity.div_ceil(12); // "12 eggs" is one carton.
-            }
+    } else if let Some((times, rest)) = split_times(text)
+        && asked_size(text).0.is_none()
+    {
+        text = rest.trim();
+        quantity = times.parse().ok()?;
+        if is_eggs(text) && quantity >= 6 {
+            quantity = quantity.div_ceil(12); // "12 eggs" is one carton.
         }
     }
-    if let Some(dozen) = DOZEN.find(text).filter(|_| EGGS.is_match(text)) {
-        text = &text[dozen.end()..];
+    if is_eggs(text) {
+        text = without_dozen(text);
     }
     let line = Line { quantity: quantity.max(1), prefer, ..Line::new(text) };
     (!text.is_empty()).then_some((line, picked))

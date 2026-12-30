@@ -1,6 +1,6 @@
 //! The shopping basket: matching products at every store, totals, saving and exporting.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -77,24 +77,52 @@ impl Line {
 
     /// How many packages make up about the same amount as at the other stores.
     pub fn packs(&self, store: Store) -> i64 {
-        match (self.wanted(), self.products.get(&store).and_then(size)) {
-            (Some((wanted, unit)), Some((each, sold))) if unit == sold => {
-                ((wanted / each + 0.5) as i64).max(1)
-            }
-            _ => 1,
-        }
+        self.products.get(&store).map_or(1, |product| packs(self.wanted(), product))
+    }
+
+    /// What it costs at each store that sells it.
+    pub fn totals(&self, prime: bool) -> BTreeMap<Store, i64> {
+        let wanted = self.wanted();
+        let total = |product: &Product| {
+            product.price(prime) * packs(wanted, product) * i64::from(self.quantity)
+        };
+        self.products.iter().map(|(&store, product)| (store, total(product))).collect()
     }
 
     pub fn total(&self, store: Store, prime: bool) -> Option<i64> {
-        let product = self.products.get(&store)?;
-        Some(product.price(prime) * self.packs(store) * i64::from(self.quantity))
+        self.totals(prime).get(&store).copied()
     }
 
     /// The lowest total among some stores, and where it is.
     pub fn cheapest(&self, stores: &[Store], prime: bool) -> Option<(i64, Store)> {
-        let totals = stores.iter().filter_map(|&store| Some((self.total(store, prime)?, store)));
-        totals.min_by_key(|(total, _)| *total)
+        cheapest(&self.totals(prime), stores)
     }
+}
+
+fn packs(wanted: Option<(f64, Unit)>, product: &Product) -> i64 {
+    match (wanted, size(product)) {
+        (Some((wanted, unit)), Some((each, sold))) if unit == sold => {
+            ((wanted / each + 0.5) as i64).max(1)
+        }
+        _ => 1,
+    }
+}
+
+fn cheapest(totals: &BTreeMap<Store, i64>, stores: &[Store]) -> Option<(i64, Store)> {
+    let totals = stores.iter().filter_map(|store| Some((*totals.get(store)?, *store)));
+    totals.min_by_key(|(total, _)| *total)
+}
+
+/// Price a set of stores, or return `None` if one of them has nothing cheapest. `lines` holds what
+/// each line costs at each store.
+fn plan(lines: &[BTreeMap<Store, i64>], stores: &[Store]) -> Option<Plan> {
+    let found: Vec<(i64, Store)> =
+        lines.iter().filter_map(|totals| cheapest(totals, stores)).collect();
+    stores.iter().all(|store| found.iter().any(|(_, at)| at == store)).then(|| Plan {
+        stores: stores.to_vec(),
+        cents: found.iter().map(|(cents, _)| cents).sum(),
+        missing: lines.len() - found.len(),
+    })
 }
 
 /// Buying a basket at one or more stores, each item where it costs less.
@@ -172,24 +200,23 @@ impl Basket {
         serde_json::to_string(self).expect("a basket is always valid JSON")
     }
 
+    fn totals(&self, prime: bool) -> Vec<BTreeMap<Store, i64>> {
+        self.lines.iter().map(|line| line.totals(prime)).collect()
+    }
+
     /// Price a set of stores, or return `None` if one of them has nothing cheapest.
     pub fn plan(&self, stores: &[Store], prime: bool) -> Option<Plan> {
-        let found: Vec<(i64, Store)> =
-            self.lines.iter().filter_map(|line| line.cheapest(stores, prime)).collect();
-        stores.iter().all(|store| found.iter().any(|(_, at)| at == store)).then(|| Plan {
-            stores: stores.to_vec(),
-            cents: found.iter().map(|(cents, _)| cents).sum(),
-            missing: self.lines.len() - found.len(),
-        })
+        plan(&self.totals(prime), stores)
     }
 
     /// Find the cheapest store, pair and trio.
     ///
     /// A plan that has more of the list always beats a cheaper one that has less.
     pub fn advice(&self, stores: &[Store], prime: bool) -> Advice {
+        let lines = self.totals(prime);
         let rank = |choices: Vec<Vec<Store>>| {
             let mut plans: Vec<Plan> =
-                choices.iter().filter_map(|choice| self.plan(choice, prime)).collect();
+                choices.iter().filter_map(|choice| plan(&lines, choice)).collect();
             plans.sort_by_key(|plan| (plan.missing, plan.cents));
             plans
         };
@@ -210,19 +237,17 @@ impl Basket {
 
     /// Swap in current prices from one store. Returns how many lines it no longer sells.
     pub fn reprice(&mut self, store: Store, products: &[Product]) -> usize {
-        let by_sku: HashMap<&str, &Product> = products
-            .iter()
-            .filter(|product| !product.sku.is_empty())
-            .map(|product| (product.sku.as_str(), product))
-            .collect();
-        let mut missing = 0;
-        for old in self.lines.iter_mut().filter_map(|line| line.products.get_mut(&store)) {
-            match by_sku.get(old.sku.as_str()) {
-                Some(&current) => *old = current.clone(),
-                None => missing += 1,
+        let ours = self.lines.iter_mut().filter_map(|line| line.products.get_mut(&store));
+        let mut ours: Vec<(&mut Product, bool)> = ours.map(|product| (product, false)).collect();
+        if ours.is_empty() {
+            return 0;
+        }
+        for product in products.iter().filter(|product| !product.sku.is_empty()) {
+            for (old, found) in ours.iter_mut().filter(|(old, _)| old.sku == product.sku) {
+                (**old, *found) = (product.clone(), true);
             }
         }
-        missing
+        ours.iter().filter(|(_, found)| !found).count()
     }
 
     pub fn to_csv(&self, stores: &[Store], prime: bool) -> String {

@@ -32,7 +32,7 @@ pub fn Receipt(state: State) -> impl IntoView {
     };
     let dates = {
         let shelves = state.shelves.get_value();
-        let dates = || shelves.0.values().map(|shelf| shelf.catalog.as_of.as_str());
+        let dates = || shelves.0.values().map(|shelf| shelf.as_of.as_str());
         let (first, last) = (dates().min().map(short_date), dates().max().map(short_date));
         match (first, last) {
             (Some(first), Some(last)) if first != last => format!("Prices from {first} to {last}"),

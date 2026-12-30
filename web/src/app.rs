@@ -87,7 +87,7 @@ fn Shop(state: State) -> impl IntoView {
 #[component]
 fn Search(state: State) -> impl IntoView {
     let shelves = state.shelves.get_value();
-    let count: usize = shelves.0.values().map(|shelf| shelf.catalog.products.len()).sum();
+    let count: usize = shelves.0.values().map(|shelf| shelf.products().len()).sum();
     let hint = format!("Search {},000 products", count / 1000);
     let to_results = move |event: SubmitEvent| {
         event.prevent_default();

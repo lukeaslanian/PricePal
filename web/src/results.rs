@@ -31,8 +31,16 @@ fn move_through_list(event: KeyboardEvent) {
 
 #[component]
 pub fn Results(state: State) -> impl IntoView {
+    // Finding and drawing every match would slow down typing, and the likeliest come first.
+    const FEW: usize = 10;
+    const MANY: usize = 30;
+    // The search to show many for.
+    let many = RwSignal::new(None::<String>);
+    let most = move || if many.read().as_ref() == Some(&*state.query.read()) { MANY } else { FEW };
     let shelves = state.shelves.get_value();
-    let rows = Memo::new(move |_| shelves.line_up(&state.query.read(), &state.stores.read()));
+    let rows =
+        Memo::new(move |_| shelves.line_up(&state.query.read(), &state.stores.read(), most() + 1));
+    let more = Memo::new(move |_| most() == FEW && rows.read().len() > FEW);
     let columns = move || format!("--stores: {}", state.stores.read().len());
     let heads = move || {
         let stores = state.stores.get().into_iter();
@@ -64,9 +72,19 @@ pub fn Results(state: State) -> impl IntoView {
                 </div>
                 <ul class="rows" on:keydown=move_through_list>
                     {move || {
-                        rows.get().into_iter().map(|row| view! { <Match state row /> }).collect_view()
+                        let rows = rows.get().into_iter().take(most());
+                        rows.map(|row| view! { <Match state row /> }).collect_view()
                     }}
                 </ul>
+                <Show when=move || more.get()>
+                    <button
+                        type="button"
+                        class="more"
+                        on:click=move |_| many.set(Some(state.query.get_untracked()))
+                    >
+                        "More matches"
+                    </button>
+                </Show>
             </Show>
         </section>
     }

@@ -1,6 +1,6 @@
 //! The prices, and everything on the page that changes.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use futures::future::join_all;
@@ -13,42 +13,34 @@ use pricepal_web::search::{Row, SearchIndex, line_up};
 use pricepal_web::shopping_list;
 use serde::de::DeserializeOwned;
 
-use crate::browser;
+use crate::browser::{self, Files};
 
-/// Where a daily job puts new prices. The copy published with the app is only a spare.
-const LIVE: &str =
-    "https://raw.githubusercontent.com/lukeaslanian/PricePal/master/src/pricepal/data/";
-const SPARE: &str = "data/";
 const HOME: &str = "https://lukeaslanian.com/pricepal/";
 const BASKET_KEY: &str = "pricepal-basket";
 const PRIME_KEY: &str = "pricepal-prime";
 const HIDDEN_KEY: &str = "pricepal-hidden-stores";
 const LISTS_KEY: &str = "pricepal-lists";
-const MOST_ROWS: usize = 30;
 
 /// One store's prices, ready to search.
 pub struct Shelf {
-    pub catalog: Catalog,
+    pub location: String,
+    pub as_of: String,
     index: SearchIndex,
-    /// Notes on what's unusually cheap, by product number.
-    bargains: HashMap<String, String>,
+    history: History,
 }
 
 impl Shelf {
-    async fn load(from: &str, store: Store) -> Result<Self, String> {
-        let name = store.code().to_lowercase();
-        let (prices, history) =
-            (format!("{from}{name}.json"), format!("{from}history/{name}.json"));
-        let (prices, history) = futures::join!(browser::fetch(&prices), browser::fetch(&history));
-        let today = browser::today();
-        let catalog = Catalog::parse(&prices?, &today).map_err(|error| error.to_string())?;
-        // The app works without the history, so don't mind if it's missing.
-        let history: History =
-            history.ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-        let bargain =
-            |product: &Product| Some((product.sku.clone(), history.bargain(product, &today)?));
-        let bargains = catalog.products.iter().filter_map(bargain).collect();
-        Ok(Self { index: SearchIndex::new(&catalog.products), catalog, bargains })
+    async fn load(files: Files) -> Result<Self, String> {
+        let (prices, history) = files.read().await?;
+        let catalog = Catalog::parse(&prices, &browser::today());
+        let Catalog { location, as_of, products, .. } =
+            catalog.map_err(|error| error.to_string())?;
+        let history = serde_json::from_slice(&history).unwrap_or_default();
+        Ok(Self { location, as_of, index: SearchIndex::new(products), history })
+    }
+
+    pub fn products(&self) -> &[Product] {
+        &self.index.products
     }
 }
 
@@ -56,41 +48,33 @@ pub struct Shelves(pub BTreeMap<Store, Shelf>);
 
 impl Shelves {
     pub async fn load() -> Result<Self, String> {
-        if !browser::is_local()
-            && let Ok(shelves) = Self::load_from(LIVE).await
-        {
-            return Ok(shelves);
-        }
-        Self::load_from(SPARE).await
-    }
-
-    async fn load_from(from: &str) -> Result<Self, String> {
-        let codes = browser::fetch(&format!("{from}stores.json")).await?;
-        let codes: Vec<String> = serde_json::from_str(&codes).map_err(|error| error.to_string())?;
-        let stores = codes.iter().filter_map(|code| Store::from_code(code));
-        let load = async |store| Ok((store, Shelf::load(from, store).await?));
-        let shelves: Result<BTreeMap<_, _>, String> =
-            join_all(stores.map(load)).await.into_iter().collect();
-        shelves.map(Self)
+        let load = async |files: Files| match Store::from_code(&files.store) {
+            Some(store) => Ok(Some((store, Shelf::load(files).await?))),
+            None => Ok(None),
+        };
+        let shelves = join_all(browser::files().await?.into_iter().map(load)).await;
+        let shelves: Result<Vec<_>, String> = shelves.into_iter().collect();
+        Ok(Self(shelves?.into_iter().flatten().collect()))
     }
 
     fn indexes(&self) -> BTreeMap<Store, &SearchIndex> {
         self.0.iter().map(|(store, shelf)| (*store, &shelf.index)).collect()
     }
 
+    /// Say so if a product is unusually cheap.
     pub fn bargain(&self, product: &Product) -> Option<String> {
-        self.0.get(&product.store)?.bargains.get(&product.sku).cloned()
+        self.0.get(&product.store)?.history.bargain(product, &browser::today())
     }
 
     fn find(&self, store: Store, sku: &str) -> Option<Product> {
-        let products = &self.0.get(&store)?.catalog.products;
+        let products = self.0.get(&store)?.products();
         products.iter().find(|product| product.sku == sku).cloned()
     }
 
-    pub fn line_up(&self, query: &str, stores: &[Store]) -> Vec<Row> {
+    pub fn line_up(&self, query: &str, stores: &[Store], most: usize) -> Vec<Row> {
         let mut indexes = self.indexes();
         indexes.retain(|store, _| stores.contains(store));
-        line_up(&indexes, query, "", MOST_ROWS, false)
+        line_up(&indexes, query, "", most, false)
     }
 
     /// Products to choose from for a line at one store, most like what the other stores have.
@@ -217,7 +201,7 @@ impl State {
         let mut gone = 0;
         for (store, shelf) in &self.shelves.read_value().0 {
             // Baskets from before a store was added don't have its products yet.
-            gone += basket.reprice(*store, &shelf.catalog.products);
+            gone += basket.reprice(*store, shelf.products());
         }
         let stores: BTreeSet<Store> =
             basket.lines.iter().flat_map(|line| line.products.keys()).copied().collect();
