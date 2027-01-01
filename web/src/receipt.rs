@@ -70,26 +70,24 @@ pub fn Receipt(state: State) -> impl IntoView {
                 <SaveForm state saving />
             </Show>
             <div class="receipt">
-                <div class="printer" aria-hidden="true"></div>
-                <div class="shadow">
-                    <div class="paper">
-                        <h3 id="receipt-title" tabindex="-1">
-                            "PricePal"
-                        </h3>
-                        <p class="date">{dates}</p>
-                        <Show
-                            when=move || filled.get() && !state.writing.get()
-                            fallback=move || view! { <Note state /> }
-                        >
-                            <Verdict state />
-                            <Show when=move || state.has_plan()>
-                                <EachStore state />
-                            </Show>
-                            <Lines state />
-                            <Rest state />
+                <div class="slot" aria-hidden="true"></div>
+                <div class="paper">
+                    <h3 id="receipt-title" tabindex="-1">
+                        "PricePal"
+                    </h3>
+                    <p class="date">{dates}</p>
+                    <Show
+                        when=move || filled.get() && !state.writing.get()
+                        fallback=move || view! { <Note state /> }
+                    >
+                        <Verdict state />
+                        <Show when=move || state.has_plan()>
+                            <EachStore state />
                         </Show>
-                        <Codes state />
-                    </div>
+                        <Lines state />
+                        <Rest state />
+                    </Show>
+                    <Codes state />
                 </div>
             </div>
         </section>
@@ -497,7 +495,7 @@ fn Codes(state: State) -> impl IntoView {
         Some(
             view! {
                 <figure>
-                    <svg class="qr" viewBox=view_box style=width role="img" aria-label="QR code">
+                    <svg viewBox=view_box style=width role="img" aria-label="QR code">
                         <path d=path></path>
                     </svg>
                     <figcaption>"Scan to open this list on your phone"</figcaption>

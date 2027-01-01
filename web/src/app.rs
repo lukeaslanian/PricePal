@@ -11,8 +11,8 @@ use crate::browser;
 use crate::receipt::Receipt;
 use crate::results::Results;
 use crate::shelf::GroceryShelf;
-use crate::state::{Notice, Shelves, State, names, store_class, things};
-use crate::stores::{Stores, picture};
+use crate::state::{Notice, Shelves, State, names, things};
+use crate::stores::Stores;
 use crate::swap::SwapDialog;
 
 #[component]
@@ -23,16 +23,18 @@ pub fn App() -> impl IntoView {
         let loaded = Shelves::load().await;
         // Signals made here have to last as long as the page does.
         let restore = move || loaded.map(State::restore);
-        state.set(Some(
-            owner.map_or_else(|| Err("no page".to_owned()), |owner| owner.with(restore)),
-        ));
-        // This came with the page, to have something to show in the meantime.
-        browser::remove("#loading");
+        let ready = owner.map_or_else(|| Err("no page".to_owned()), |owner| owner.with(restore));
+        if let Ok(ready) = &ready {
+            ready.query.set(browser::typed_early());
+        }
+        state.set(Some(ready));
+        // The app is on the page by then, but hasn't been shown yet.
+        request_animation_frame(browser::remove_loading);
     });
     move || match state.get() {
         None => ().into_any(),
         Some(Err(error)) => {
-            view! { <p class="status">"Couldn't load the prices. " {error}</p> }.into_any()
+            view! { <p class="page">"Couldn't load the prices. " {error}</p> }.into_any()
         }
         Some(Ok(state)) => view! { <Shop state /> }.into_any(),
     }
@@ -53,10 +55,6 @@ fn Shop(state: State) -> impl IntoView {
 
     view! {
         <div class="page" class:searching=searching on:keydown=escape>
-            <header>
-                <h1>"PricePal"</h1>
-                <p>"Find the cheapest store for your groceries."</p>
-            </header>
             <main>
                 <section class="find" aria-labelledby="find-title">
                     <h2 id="find-title">"Add groceries"</h2>
@@ -66,7 +64,7 @@ fn Shop(state: State) -> impl IntoView {
                     </Show>
                     // Hidden rather than removed, so that its prices are only looked up once.
                     <div class="browse" hidden=searching>
-                        <p>"Tap what you need. Each tag is the lowest price at your stores."</p>
+                        <p>"Tap what you need. Lowest prices shown."</p>
                         <GroceryShelf state />
                         <Stores state />
                     </div>
@@ -132,9 +130,6 @@ fn Search(state: State) -> impl IntoView {
 fn Bar(state: State) -> impl IntoView {
     let filled = Memo::new(move |_| !state.basket.read().lines.is_empty());
     let plan = move || state.plan.get();
-    let class = move || {
-        plan().map_or("bar".to_owned(), |plan| format!("bar {}", store_class(plan.stores[0])))
-    };
     let write = move |_| {
         browser::scroll_to(".mine");
         browser::focus("#list");
@@ -154,7 +149,7 @@ fn Bar(state: State) -> impl IntoView {
         }
     };
     view! {
-        <div class=class>
+        <div class="bar">
             <Show
                 when=move || filled.get()
                 fallback=move || {
@@ -166,14 +161,6 @@ fn Bar(state: State) -> impl IntoView {
                     }
                 }
             >
-                {move || {
-                    plan()
-                        .map(|plan| {
-                            view! {
-                                <span class="bag" aria-hidden="true" inner_html=picture(plan.stores[0])></span>
-                            }
-                        })
-                }}
                 <p>{answer}</p>
                 <button
                     type="button"

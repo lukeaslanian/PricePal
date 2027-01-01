@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="description" content="Compare your shopping list at Trader Joe's, Whole Foods, Lidl, Wegmans, H Mart and more." />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#ddd5f3" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#1d241d" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#3e5030" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#344429" media="(prefers-color-scheme: dark)" />
     <title>PricePal: find the cheapest store for your shopping list</title>
     <script>
       // Start downloading the prices now, without waiting for the app that reads them.
@@ -39,15 +39,27 @@
     <link data-trunk rel="copy-dir" href="../src/pricepal/data" />
   </head>
   <body>
-    <div class="canopy" aria-hidden="true"><div class="awning"></div></div>
+    <header>
+      <h1>PricePal</h1>
+      <p>Find the cheapest store for your groceries.</p>
+    </header>
+    <!-- Something to look at, and to type in, until the app replaces it. -->
     <div class="page" id="loading">
-      <header>
-        <h1>PricePal</h1>
-        <p>Find the cheapest store for your groceries.</p>
-      </header>
-      <noscript>PricePal needs JavaScript and WebAssembly to run.</noscript>
-      <p class="status" role="status">Getting today's prices…</p>
-      <div class="empty shelf" aria-hidden="true"></div>
+      <main>
+        <section class="find">
+          <h2>Add groceries</h2>
+          <form role="search">
+            <input type="search" aria-label="Search" placeholder="Search" autocomplete="off" />
+          </form>
+          <noscript>PricePal needs JavaScript and WebAssembly to run.</noscript>
+          <p role="status">Getting today's prices…</p>
+          <ul class="shelf" aria-hidden="true">
+            <li></li><li></li><li></li><li></li><li></li><li></li>
+            <li></li><li></li><li></li><li></li><li></li><li></li>
+            <li></li><li></li><li></li><li></li><li></li><li></li>
+          </ul>
+        </section>
+      </main>
     </div>
   </body>
 </html>

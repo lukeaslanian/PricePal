@@ -1,4 +1,4 @@
-//! The stores to compare, as grocery bags.
+//! The stores to compare, as shop signs.
 
 use leptos::prelude::*;
 use pricepal_web::models::Store;
@@ -11,7 +11,7 @@ pub fn Stores(state: State) -> impl IntoView {
     let stores = shelves.0.iter().map(|(&store, shelf)| {
         // "Washington - Union Market District" is long, and the city is the same for them all.
         let place = shelf.location.rsplit(" - ").next().unwrap_or_default().to_owned();
-        view! { <Bag state store place /> }
+        view! { <Sign state store place /> }
     });
     view! {
         <section class="stores" aria-labelledby="stores-title">
@@ -23,7 +23,7 @@ pub fn Stores(state: State) -> impl IntoView {
 }
 
 #[component]
-fn Bag(state: State, store: Store, place: String) -> impl IntoView {
+fn Sign(state: State, store: Store, place: String) -> impl IntoView {
     let shown = move || !state.hidden.read().contains(&store);
     let toggle = move |event| {
         let show = event_target_checked(&event);
@@ -37,7 +37,7 @@ fn Bag(state: State, store: Store, place: String) -> impl IntoView {
     };
     let prime = (store == Store::WholeFoods).then(|| {
         view! {
-            <label class="check">
+            <label class="prime">
                 <input
                     type="checkbox"
                     prop:checked=state.prime
@@ -49,23 +49,12 @@ fn Bag(state: State, store: Store, place: String) -> impl IntoView {
     });
     view! {
         <li class=store_class(store) class:off=move || !shown()>
-            <label class="bag">
+            <label>
                 <input type="checkbox" prop:checked=shown on:change=toggle />
-                <span aria-hidden="true" inner_html=picture(store)></span>
                 <b>{store.name()}</b>
+                <small>{place}</small>
             </label>
-            <small>{place}</small>
             {prime}
         </li>
-    }
-}
-
-/// A bag of groceries in the store's color.
-pub fn picture(store: Store) -> &'static str {
-    match store {
-        Store::TraderJoes | Store::Lidl | Store::HarrisTeeter => {
-            include_str!("../art/bag-carrots.svg")
-        }
-        Store::WholeFoods | Store::Wegmans | Store::HMart => include_str!("../art/bag-greens.svg"),
     }
 }

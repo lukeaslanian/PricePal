@@ -5,7 +5,10 @@ use leptos::prelude::{document, window};
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Blob, BlobPropertyBag, HtmlAnchorElement, HtmlElement, ShareData, Storage, Url};
+use web_sys::{
+    Blob, BlobPropertyBag, HtmlAnchorElement, HtmlElement, HtmlInputElement, ShareData, Storage,
+    Url,
+};
 
 #[wasm_bindgen]
 extern "C" {
@@ -124,9 +127,20 @@ pub fn scroll_to(selector: &str) {
     }
 }
 
-pub fn remove(selector: &str) {
-    if let Some(element) = find(selector) {
-        element.remove();
+/// What someone has typed before the app was ready.
+pub fn typed_early() -> String {
+    let input = find("#loading input").and_then(|input| input.dyn_into::<HtmlInputElement>().ok());
+    input.map(|input| input.value()).unwrap_or_default()
+}
+
+/// Take away what the page shows until the app is ready.
+pub fn remove_loading() {
+    // Moving to the new search box before the old one goes keeps a phone's keyboard open.
+    if find("#loading :focus").is_some() {
+        focus("#search");
+    }
+    if let Some(loading) = find("#loading") {
+        loading.remove();
     }
 }
 

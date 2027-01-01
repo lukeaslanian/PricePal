@@ -171,7 +171,6 @@ uv run ruff check . && uv run ruff format .
 | `src/pricepal/sources/` | Downloading prices, with a module for each store |
 | `src/pricepal/data/` | The prices, updated daily |
 | `web/src/` | The web app, with the same modules in Rust |
-| `web/art/` | The web app's drawings |
 
 The search, totals and lists exist in both languages, so change them together. `cargo test` runs
 both and fails if any price, ranking or total differs. It needs uv to run the Python side.

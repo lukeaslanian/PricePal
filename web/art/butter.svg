@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <path d="M5 42h40v20H5z" fill="#f8d965" />
-  <path d="M5 42l9-9h40l-9 9z" fill="#fdeb9f" />
-  <path d="M45 42l9-9v20l-9 9z" fill="#dfb440" />
-  <path d="M5 42h22l3 3.3-3 3.4 3 3.3-3 3.3 3 3.4-3 3.3H5z" fill="#fff" />
-  <path d="M5 42l9-9h22l-9 9z" fill="#e6ecf6" />
-  <path d="M5 48h22.5l2.5 4-2.5 4H5z" fill="#e4574f" />
-</svg>

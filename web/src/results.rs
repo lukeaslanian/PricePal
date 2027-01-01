@@ -63,7 +63,7 @@ pub fn Results(state: State) -> impl IntoView {
             <Show
                 when=move || !rows.read().is_empty()
                 fallback=move || {
-                    (count.get() < 2).then(|| view! { <p class="empty">{nothing}</p> })
+                    (count.get() < 2).then(|| view! { <p>{nothing}</p> })
                 }
             >
                 <div class="heads" aria-hidden="true">
