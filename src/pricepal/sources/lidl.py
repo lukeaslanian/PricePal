@@ -1,7 +1,4 @@
-"""Lidl prices, from the grocery aisles of lidl.com.
-
-These are the prices the website shows before you pick a store. A few items differ by store.
-"""
+"""Lidl prices, from the grocery aisles of lidl.com."""
 
 from __future__ import annotations
 
@@ -48,7 +45,9 @@ _SAYS_LITTLE = re.compile(
 _TRADEMARK = re.compile(r"^([^®™]+)[®™]")
 _TILE = re.compile(r'data-grid-data="([^"]*)"')
 # The prices shown to someone who hasn't picked a store are this one's.
-DEFAULT_STORE = "1001"
+WEBSITE = "1001"
+# The numbers of a city's stores are in the data its page loads, such as /s/en-US/stores/washington.
+_NAMES = {WEBSITE: "website prices", "1542": "14th St NW"}
 
 
 def _clean(text: str) -> str:
@@ -57,7 +56,7 @@ def _clean(text: str) -> str:
 
 def _price(raw: dict[str, Any], store: str) -> dict[str, Any]:
     """Each product lists every price it's sold for, and which stores charge which."""
-    if store == DEFAULT_STORE:
+    if store == WEBSITE:
         return raw.get("price") or {}
     region = raw["regionsV2"].get(store)
     prices = raw["regionsPrices"].get(region["regionPriceId"]) if region else None
@@ -95,7 +94,7 @@ def _product(raw: dict[str, Any], store: str) -> Product | None:
     )
 
 
-def download(store: str = DEFAULT_STORE, progress: Progress = no_progress) -> Catalog:
+def download(store: str = WEBSITE, progress: Progress = no_progress) -> Catalog:
     if not store.isdecimal():
         raise UpdateError(f"{store!r} isn't a Lidl store number, such as 1449.")
     found: dict[str, dict[str, Any]] = {}
@@ -129,5 +128,5 @@ def download(store: str = DEFAULT_STORE, progress: Progress = no_progress) -> Ca
     if not products:
         raise UpdateError(f"There's no Lidl store {store}.")
     products.sort(key=lambda product: (product.name, product.sku))
-    location = "website prices" if store == DEFAULT_STORE else f"store {store}"
+    location = _NAMES.get(store, f"store {store}")
     return Catalog(LD, store, location, date.today().isoformat(), products)

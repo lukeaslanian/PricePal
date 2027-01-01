@@ -26,8 +26,8 @@ _DOWNLOADS = {
     HT: harris_teeter.download,
     HM: h_mart.download,
 }
-# Locations to use until others are chosen. All but Lidl's and H Mart's are in Washington, DC.
-DEFAULTS = {TJ: "621", WF: "hstreet", LD: lidl.DEFAULT_STORE, WG: "143", HT: "20001", HM: "online"}
+# Locations to use until others are chosen. All but H Mart's online shop are in Washington, DC.
+DEFAULTS = {TJ: "621", WF: "hstreet", LD: "1542", WG: "143", HT: "20001", HM: "online"}
 
 _SUNDAY = 6
 

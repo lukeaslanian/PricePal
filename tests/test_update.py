@@ -246,7 +246,7 @@ def tile(**changes):
         "keyfacts": {"title": "Milbona whole milk"},
         "fullTitle": "MILBONA Milbona whole milk",
         "price": {"price": 1.97, "oldPrice": 2.09, "packaging": {"text": "64 fl.oz."}},
-        "regionsV2": {"1449": {"regionPriceId": "2"}},
+        "regionsV2": {"1449": {"regionPriceId": "2"}, "1542": {"regionPriceId": "2"}},
         "regionsPrices": {"2": {"currentPrice": {"price": 2.5}}},
     }
     return f'<div data-grid-data="{escape(json.dumps(raw | changes))}">'
@@ -277,6 +277,7 @@ def test_lidl(site):
 
     catalog = lidl.download("1449")
     assert (catalog.location, catalog.products[0].cents) == ("store 1449", 250)
+    assert lidl.download("1542").location == "14th St NW"
     with pytest.raises(UpdateError, match="no Lidl store 9"):
         lidl.download("9")
     site[lidl.SITE] = b"<html></html>"

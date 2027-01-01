@@ -10,7 +10,7 @@ item side by side at each store.
 | --- | --- | --- |
 | Trader Joe's | Any store | [tjsprices-data](https://github.com/spencerrego/tjsprices-data) |
 | Whole Foods | Any store, with sale and Prime prices | Its website |
-| Lidl | Its website's prices, or any store's | Its website |
+| Lidl | Any store | Its website |
 | Wegmans | Any store, for about 1,900 everyday items | Its published price service |
 | H Mart | Its online shop, which can differ from the shelves | Its website |
 | Harris Teeter | Any store, [with a free key](#harris-teeter) | Kroger's public API |
@@ -100,7 +100,8 @@ pricepal update tj=300 wf=hstreet   # then choose your stores
 - **Trader Joe's:** the code from `pricepal stores`.
 - **Whole Foods:** the last part of the store's page address, such as
   `wholefoodsmarket.com/stores/hstreet`.
-- **Lidl:** the store number, or 1001 for the prices its website shows before you choose a store.
+- **Lidl:** the store number, such as 1542 for 14th Street in Washington, or 1001 for the prices its
+  website shows before you choose a store.
 - **Wegmans:** the store number, such as 143 for Wisconsin Avenue in Washington. The first download
   of a store takes several minutes.
 - **Harris Teeter:** a ZIP code.
