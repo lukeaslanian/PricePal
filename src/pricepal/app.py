@@ -360,7 +360,7 @@ class PricePalApp(App[None]):
                 message = f"Your saved basket at {self.basket_path} couldn't be read."
             self.notify(message, severity="error", timeout=10, markup=False)
             return
-        self._reprice()
+        self._refresh_products()
 
     def _save(self) -> None:
         try:
@@ -368,12 +368,13 @@ class PricePalApp(App[None]):
         except OSError as error:
             self.notify(f"Couldn't save the basket: {error}", severity="error", markup=False)
 
-    def _reprice(self) -> None:
-        gone = sum(self.basket.reprice(s, c.products) for s, c in self.catalogs.items())
-        if gone:
+    def _refresh_products(self) -> None:
+        for old, new in self.basket.refresh(self.indexes):
+            instead = f"Your basket has {new.full_name} instead." if new else "Nothing is like it."
             self.notify(
-                f"Basket products no longer listed, so keeping their old price: {gone}",
-                severity="warning",
+                f"{STORE_NAMES[old.store]} no longer lists {old.full_name}. {instead}",
+                timeout=10,
+                markup=False,
             )
         self._save()
 

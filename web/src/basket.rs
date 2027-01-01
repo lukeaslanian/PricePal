@@ -235,19 +235,44 @@ impl Basket {
         }
     }
 
-    /// Swap in current prices from one store. Returns how many lines it no longer sells.
-    pub fn reprice(&mut self, store: Store, products: &[Product]) -> usize {
-        let ours = self.lines.iter_mut().filter_map(|line| line.products.get_mut(&store));
-        let mut ours: Vec<(&mut Product, bool)> = ours.map(|product| (product, false)).collect();
-        if ours.is_empty() {
-            return 0;
-        }
-        for product in products.iter().filter(|product| !product.sku.is_empty()) {
-            for (old, found) in ours.iter_mut().filter(|(old, _)| old.sku == product.sku) {
-                (**old, *found) = (product.clone(), true);
+    /// Swap in current prices, and match again whatever a store no longer lists.
+    ///
+    /// Returns what was picked by hand and is gone, each with what took its place.
+    pub fn refresh(
+        &mut self,
+        indexes: &BTreeMap<Store, &SearchIndex>,
+    ) -> Vec<(Product, Option<Product>)> {
+        let mut gone = vec![];
+        for line in &mut self.lines {
+            let mut lost = vec![];
+            for (store, product) in &mut line.products {
+                let Some(index) = indexes.get(store) else { continue };
+                let same = |now: &&Product| !now.sku.is_empty() && now.sku == product.sku;
+                match index.products.iter().find(same) {
+                    Some(now) => *product = now.clone(),
+                    None => lost.push(*store),
+                }
+            }
+            if lost.is_empty() {
+                continue;
+            }
+            let mut usual = Line { prefer: line.prefer.clone(), ..Line::new(&line.label) };
+            usual.find(indexes);
+            for store in lost {
+                let old = line.products.remove(&store);
+                let mut new = usual.products.remove(&store);
+                if let Some(old) = old.filter(|_| line.picked.contains(&store)) {
+                    let like = indexes[&store].search(&line.label, Some(&old), 1, &line.prefer);
+                    new = like.into_iter().next();
+                    gone.push((old, new.clone()));
+                }
+                match new {
+                    Some(new) => drop(line.products.insert(store, new)),
+                    None => drop(line.picked.remove(&store)),
+                }
             }
         }
-        ours.iter().filter(|(_, found)| !found).count()
+        gone
     }
 
     pub fn to_csv(&self, stores: &[Store], prime: bool) -> String {

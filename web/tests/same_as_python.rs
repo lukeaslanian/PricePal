@@ -26,6 +26,9 @@ struct Answers {
     written: String,
     link: String,
     basket: String,
+    old_basket: String,
+    refreshed: String,
+    gone: Vec<(String, Option<String>)>,
     csv: String,
     advice: [Value; 2],
     bargains: Bargains,
@@ -158,6 +161,20 @@ fn baskets_and_lists() {
     for (prime, expected) in [false, true].into_iter().zip(&PYTHON.advice) {
         assert_eq!(&serde_json::to_value(basket.advice(&stores, prime)).unwrap(), expected);
     }
+}
+
+#[test]
+fn old_baskets() {
+    let mut basket = Basket::parse(&PYTHON.old_basket).unwrap();
+    let gone = basket.refresh(&indexes());
+    for (ours, theirs) in basket.lines.iter().zip(Basket::parse(&PYTHON.refreshed).unwrap().lines) {
+        assert_eq!(ours, &theirs);
+    }
+    let names = |(old, new): &(Product, Option<Product>)| {
+        (old.full_name(), new.as_ref().map(Product::full_name))
+    };
+    assert!(gone.len() > 10);
+    assert_eq!(gone.iter().map(names).collect::<Vec<_>>(), PYTHON.gone);
 }
 
 #[test]

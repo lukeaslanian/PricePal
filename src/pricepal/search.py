@@ -384,6 +384,7 @@ _Ranked = list[tuple[float, _Entry]]
 
 class SearchIndex:
     def __init__(self, products: list[Product]) -> None:
+        self.products = products
         self._entries = [entry for entry in map(_index, products) if entry.tokens]
         self._containing: dict[str, list[int]] = defaultdict(list)
         for number, entry in enumerate(self._entries):

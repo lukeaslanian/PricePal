@@ -133,20 +133,39 @@ class Basket:
         )
         return Advice(singles, pairs[0] if pairs else None, trios[0] if trios else None, best)
 
-    def reprice(self, store: str, products: list[Product]) -> int:
-        """Swap in current prices from one store. Returns how many lines it no longer sells."""
-        by_sku = {product.sku: product for product in products if product.sku}
-        missing = 0
-        for index, line in enumerate(self.lines):
-            old = line.products.get(store)
-            if old is None:
+    def refresh(self, indexes: dict[str, SearchIndex]) -> list[tuple[Product, Product | None]]:
+        """Swap in current prices, and match again whatever a store no longer lists.
+
+        Returns what was picked by hand and is gone, each with what took its place.
+        """
+        current = {
+            store: {product.sku: product for product in index.products if product.sku}
+            for store, index in indexes.items()
+        }
+        gone = []
+        for number, line in enumerate(self.lines):
+            now = {
+                store: current[store].get(product.sku) if store in current else product
+                for store, product in line.products.items()
+            }
+            lost = [store for store, product in now.items() if not product]
+            if not lost:
+                self.lines[number] = replace(line, products=now)
                 continue
-            if old.sku in by_sku:
-                products_now = {**line.products, store: by_sku[old.sku]}
-                self.lines[index] = replace(line, products=products_now)
-            else:
-                missing += 1
-        return missing
+            usual = match(Line(line.label, {}, prefer=line.prefer), indexes).products
+            for store in lost:
+                now[store] = usual.get(store)
+                if store in line.picked:
+                    old = line.products[store]
+                    like = indexes[store].search(line.label, old, limit=1, prefer=line.prefer)
+                    now[store] = like[0] if like else None
+                    gone.append((old, now[store]))
+            self.lines[number] = replace(
+                line,
+                products={store: product for store, product in now.items() if product},
+                picked=line.picked - {store for store in lost if not now[store]},
+            )
+        return gone
 
     def save(self, path: Path) -> None:
         data = [

@@ -120,13 +120,35 @@ def test_lines_must_make_sense():
         Line("a", {TJ: tj(1)}, 0)
 
 
-def test_reprice():
-    basket = Basket([Line("a", {TJ: tj(300, "1"), WF: wf(500, sku="x")}), Line("b", {TJ: tj(300)})])
-    basket.lines[1] = Line("b", {TJ: tj(300, "2")})
-    assert basket.reprice(TJ, [tj(350, "1")]) == 1
-    assert basket.reprice(WF, [wf(450, sku="x")]) == 0
-    assert [each.products[TJ].cents for each in basket.lines] == [350, 300]
-    assert basket.lines[0].products[WF].cents == 450
+def test_saved_baskets_get_current_products():
+    def butter(store, name, cents, brand=""):
+        return Product(store, name, cents, brand=brand, sku=name, size="8 oz")
+
+    shelves = {
+        TJ: [butter(TJ, "Salted Butter", 350)],
+        WF: [butter(WF, "Salted Butter", 400, "365"), butter(WF, "Irish Butter", 600, "Kerrygold")],
+    }
+    indexes = {store: SearchIndex(products) for store, products in shelves.items()}
+    old_tj = butter(TJ, "Old Butter", 200)
+    old_wf = butter(WF, "Irish Butter Sticks", 500, "Kerrygold")
+    elsewhere = butter(LD, "Lidl Butter", 100)
+    repriced = Line("butter", {TJ: butter(TJ, "Salted Butter", 300)}, 2)
+    matched = Line("butter", {TJ: old_tj, WF: old_wf, LD: elsewhere})
+    picked = replace(matched, picked=frozenset({WF}))
+    nothing = Line("zzzz", {TJ: old_tj}, picked=frozenset({TJ}))
+    basket = Basket([repriced, matched, picked, nothing])
+
+    salted, irish = shelves[WF]
+    assert basket.refresh(indexes) == [(old_wf, irish), (old_tj, None)]
+    assert basket.lines == [
+        replace(repriced, products={TJ: shelves[TJ][0]}),
+        # Stores that aren't loaded keep what they had.
+        replace(matched, products={TJ: shelves[TJ][0], WF: salted, LD: elsewhere}),
+        # What was picked by hand gives way to what's most like it.
+        replace(picked, products={TJ: shelves[TJ][0], WF: irish, LD: elsewhere}),
+        Line("zzzz", {}),
+    ]
+    assert basket.refresh(indexes) == []
 
 
 def test_matching_keeps_what_was_picked_by_hand():

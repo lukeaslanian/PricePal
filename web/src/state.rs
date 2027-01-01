@@ -198,18 +198,24 @@ impl State {
             self.tell("Your saved list couldn't be read, so this is a new one.");
             return;
         };
-        let mut gone = 0;
-        for (store, shelf) in &self.shelves.read_value().0 {
-            // Baskets from before a store was added don't have its products yet.
-            gone += basket.reprice(*store, shelf.products());
-        }
+        let gone = basket.refresh(&self.shelves.read_value().indexes());
+        // Baskets from before a store was added don't have its products yet.
         let stores: BTreeSet<Store> =
             basket.lines.iter().flat_map(|line| line.products.keys()).copied().collect();
         if self.shelves.read_value().0.keys().any(|store| !stores.contains(store)) {
             basket.lines.iter_mut().for_each(|line| self.find(line));
         }
-        if gone > 0 {
-            self.tell(format!("Products no longer listed, so keeping their old price: {gone}"));
+        match &gone[..] {
+            [] => {}
+            [(old, new)] => {
+                let new = new.as_ref().map_or("nothing like it".to_owned(), Product::full_name);
+                let (store, old) = (old.store.name(), old.full_name());
+                self.tell(format!("{store} no longer lists {old}. Your list has {new} instead."));
+            }
+            _ => self.tell(format!(
+                "{} things you picked are no longer listed. Your list has the closest ones instead.",
+                gone.len()
+            )),
         }
         self.basket.set(basket);
     }

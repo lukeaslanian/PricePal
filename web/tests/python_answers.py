@@ -3,7 +3,7 @@
 import json
 import sys
 import tempfile
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -101,10 +101,26 @@ basket.lines += shopping_list.to_lines(
 )
 stores = list(catalogs)
 link = shopping_list.share_link(basket.lines)
+
+
+def with_some_gone(number, line):
+    """A line as it was when its stores listed other products, half of them picked by hand."""
+    gone = [store for at, store in enumerate(line.products) if (at + number) % 3 == 0]
+    old = {store: replace(line.products[store], sku="gone", cents=1) for store in gone}
+    picked = line.picked | set(gone if number % 2 else [])
+    return replace(line, products=line.products | old, picked=picked)
+
+
 with tempfile.TemporaryDirectory() as folder:
     saved, exported = Path(folder, "basket.json"), Path(folder, "basket.csv")
-    basket.save(saved)
     basket.export_csv(exported, stores, prime=True)
+    old = Basket([with_some_gone(number, line) for number, line in enumerate(basket.lines)])
+    old.save(saved)
+    old_basket = saved.read_text(encoding="utf-8")
+    gone = old.refresh(indexes)
+    old.save(saved)
+    refreshed = saved.read_text(encoding="utf-8")
+    basket.save(saved)
     answers = {
         "products": {
             store: [
@@ -118,6 +134,9 @@ with tempfile.TemporaryDirectory() as folder:
         "written": shopping_list.write(basket.lines),
         "link": link,
         "basket": saved.read_text(encoding="utf-8"),
+        "old_basket": old_basket,
+        "refreshed": refreshed,
+        "gone": [[old.full_name, new.full_name if new else None] for old, new in gone],
         "csv": exported.read_bytes().decode(),
         "advice": [advice(prime) for prime in (False, True)],
         "bargains": bargains(),

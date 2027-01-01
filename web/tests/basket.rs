@@ -1,7 +1,10 @@
+use std::collections::BTreeMap;
+
 use pricepal_web::basket::{Basket, Line};
 use pricepal_web::catalog::Catalog;
 use pricepal_web::codes::{barcode, qr, secret};
 use pricepal_web::models::{Store, money};
+use pricepal_web::search::SearchIndex;
 
 const CATALOG: &[u8] = br#"{"store": "WF", "location_id": "1", "location": "Here",
     "as_of": "2026-12-27", "products": [{"name": "Oats", "cents": 200, "sku": "b1",
@@ -19,13 +22,20 @@ fn sales_end() {
 #[test]
 fn saved_baskets_get_current_prices() {
     let catalog = Catalog::parse(CATALOG, "2026-12-28").unwrap();
+    let index = SearchIndex::new(catalog.products);
+    let indexes = BTreeMap::from([(Store::WholeFoods, &index)]);
     let mut basket = Basket::parse(SAVED).unwrap();
-    let total = |basket: &Basket| basket.plan(&[Store::WholeFoods], false).unwrap().cents;
-    assert_eq!(basket.reprice(Store::WholeFoods, &catalog.products), 0);
-    assert_eq!(total(&basket), 400);
-    assert_eq!(basket.reprice(Store::WholeFoods, &[]), 1);
-    assert_eq!(total(&basket), 400);
+    assert!(basket.refresh(&indexes).is_empty());
+    assert_eq!(basket.plan(&[Store::WholeFoods], false).unwrap().cents, 400);
     assert_eq!(Basket::parse(&basket.to_json()), Some(basket));
+
+    // This one was picked by hand, and isn't listed any more.
+    let mut old = Basket::parse(&SAVED.replace("b1", "gone")).unwrap();
+    let gone = old.refresh(&indexes);
+    assert_eq!(gone[0].0.sku, "gone");
+    assert_eq!(gone[0].1.as_ref(), index.products.first());
+    assert_eq!(old.lines[0].products[&Store::WholeFoods], index.products[0]);
+    assert!(old.refresh(&indexes).is_empty());
 }
 
 #[test]
