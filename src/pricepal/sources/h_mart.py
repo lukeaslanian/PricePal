@@ -9,6 +9,7 @@ from typing import Any
 
 from pricepal.catalog import Catalog
 from pricepal.models import HM, Product, to_cents
+from pricepal.sizes import parse_size, same_size
 from pricepal.sources.download import Progress, UpdateError, fetch_json, no_progress
 
 API = "https://www.hmart.com/api/catalog_system/pub"
@@ -48,9 +49,16 @@ _FEWEST_AISLES = 8
 
 
 # Names end with a size in both systems, then often a count: "Ramen 4.23 Oz (120g) 5 Packs".
-_SIZE = re.compile(r"\b(\d+(?:\.\d+)?) ?(fl\.? ?oz|oz|lbs?)\b\.?(?: ?\([^)]*\))?", re.IGNORECASE)
-_COUNT = re.compile(r"^ ?(?:x ?)?(\d+) ?-?(?:packs?|pk|ea|bags?|cans?|bottles?)\b", re.IGNORECASE)
+_SIZE = re.compile(
+    r"(?<![\d.])(\d+(?:\.\d+)?) ?(fl\.? ?oz|oz|lbs?)\b\.?(?: ?\(([^)]*)\))?", re.IGNORECASE
+)
+_COUNT = re.compile(
+    r"^ ?(?:[x*] ?(?P<times>\d+) ?[a-z]+"
+    r"|(?:/ ?)?(?P<many>\d+) ?-?(?:packs?|pk|ea|bars|bottles?|cans?|cones|cups?|pouches))\b",
+    re.IGNORECASE,
+)
 _ANY_COUNT = re.compile(r"\b\d+ ?-?(?:packs?|pk)\b", re.IGNORECASE)
+_UNKNOWN = (0.0, "")
 
 
 def _split_name(text: str) -> tuple[str, str, int]:
@@ -61,8 +69,14 @@ def _split_name(text: str) -> tuple[str, str, int]:
         return text, "", 1
     name, rest = text[: found.start()].strip(" ,"), text[found.end() :]
     size = f"{found[1]} {'fl oz' if found[2][0] in 'fF' else found[2].lower()}"
+    amount, unit = parse_size(size) or _UNKNOWN
+    metric, metric_unit = parse_size(found[3] or "") or _UNKNOWN
+    if unit == "oz" and metric_unit == "fl oz" and same_size(amount, metric):
+        size = f"{metric:.3g} fl oz"  # "Tea 17 oz (500ml)" means fluid ounces.
     if count := _COUNT.search(rest):
-        name, pack = f"{name}{rest[count.end() :]}", int(count[1])
+        name, pack = f"{name}{rest[count.end() :]}", int(count["times"] or count["many"])
+        if pack > 1 and same_size(amount, metric * pack):
+            pack = 1  # "Custard 9.73 oz (23g) 12 Packs" weighs 9.73 oz in all.
     elif _ANY_COUNT.search(name):
         # "Choco Pie 6 Pack 5.93 Oz" could mean one or all six, so leave the name to say it.
         return f"{name}, {size}{rest}", "", 1

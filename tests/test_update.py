@@ -304,6 +304,14 @@ def test_lidl(site):
         ("Drink 5.07 Fl Oz (150ml) X 4ea", ("Drink", "5.07 fl oz", 4)),
         ("Sweet Rice 4.4lb(2kg)", ("Sweet Rice", "4.4 lb", 1)),
         ("Choco Pie 6 Pack 5.93 OZ", ("Choco Pie 6 Pack, 5.93 oz", "", 1)),
+        ("Ramen Cup 2.29 Oz (65g) 6 Cup", ("Ramen Cup", "2.29 oz", 6)),
+        ("Vitamin Drink 3.38oz *10 Bottles", ("Vitamin Drink", "3.38 oz", 10)),
+        # Milliliters mean that it's fluid ounces.
+        ("Soy Milk 6.5oz(190ml)/24pk", ("Soy Milk", "6.42 fl oz", 24)),
+        ("Rice Punch 4.4lbs(2l)", ("Rice Punch", "67.6 fl oz", 1)),
+        # Each weighs 23 g, so that's what all of them weigh.
+        ("Custard 9.73oz(23g) 12 Packs", ("Custard", "9.73 oz", 1)),
+        ("Corn Tea 50 Tea Bags2.65 Oz (75g)", ("Corn Tea 50 Tea Bags", "2.65 oz", 1)),
         ("Rice Paddle", ("Rice Paddle", "", 1)),
     ],
 )

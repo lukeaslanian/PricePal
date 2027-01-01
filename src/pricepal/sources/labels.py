@@ -13,6 +13,7 @@ from dataclasses import replace
 from math import log
 from operator import attrgetter
 from statistics import mean, median
+from typing import NamedTuple
 
 from pricepal.models import HM, WF, Product
 from pricepal.search import SearchIndex, food
@@ -57,7 +58,7 @@ _LEFTOVERS = [
 ]
 _PIECES = re.compile(
     r"(?:\bx ?|(?<![\w.]))(\d+) ?-?"
-    r"(?:bags|bars|bowls|cans|cups|p|pcs?|pieces|pouches|sachets|sticks)(?!\w)",
+    r"(bags|bars|bowls|cans|cups|p|pcs?|pieces|pouches|sachets|sticks)(?!\w)",
     re.IGNORECASE,
 )
 # Several in a package, without saying how many. A "Multi Surface Cleaner" is something else.
@@ -77,7 +78,19 @@ _SURE = 0.9
 _BIGGEST_CAN = 20  # fl oz
 _SMALLEST_DRINK = 2.5
 _BIGGEST_RAMEN = 5  # oz
+# What one of several can weigh, in ounces.
+_BIGGEST_NOODLES = 10
+_BIGGEST_STICK = 2
+_SMALLEST_PIECE = {"bags": 0.03, "sachets": 0.03, "packs": 0}
+_SMALLEST = 0.1  # For all other pieces.
+_HEAVIEST = 400  # All together: that's 25 lb.
+# H Mart's shop has nothing that weighs more than 3 oz for less than 70 cents.
+_A_BITE = 3
+_CHEAPEST = 70
 _BIGGEST_BOTTLE = 300
+# Coffee and tea at less than 30 cents an ounce is in a bottle or a can, ready to drink.
+_BIGGEST_COFFEE = 17
+_CHEAPEST_TO_BREW = 30
 # A can that costs this much, at this many times the typical price, must come with more of them.
 _DEAR = 450
 _TOO_DEAR = 5
@@ -201,22 +214,59 @@ def _loose(product: Product) -> str:
 
 def _aisle(product: Product) -> str:
     """Coffee and tea that's ready to drink belongs with the other drinks."""
-    poured = product.amount and product.amount[1] == "fl oz"
-    return "drinks" if product.aisle == "coffee" and poured else product.aisle
+    if product.aisle != "coffee" or not product.amount:
+        return product.aisle
+    size, unit = product.amount
+    # A can of it may well say "8.81 oz", like a bag of ground coffee.
+    cheap = size <= _BIGGEST_COFFEE and _cents(product) < _CHEAPEST_TO_BREW * size
+    return "drinks" if unit == "fl oz" or (unit == "oz" and cheap) else "coffee"
 
 
-def _count(product: Product) -> tuple[int, tuple[int, int], bool]:
-    """How many the name says there are, where, and whether that's more than a guess.
+class _Count(NamedTuple):
+    """How many a label says there are, of what, and where."""
 
-    "10 sticks" could just be what's inside.
-    """
+    many: int
+    what: str = "packs"
+    start: int = 0
+    end: int = 0
+    # How much the price has to say that the size is for each of them, and for all of them. In
+    # between, nobody knows.
+    each: float = _SURE
+    total: float = -_SURE
+
+
+def _count(product: Product) -> _Count | None:
+    if product.pack > 1:
+        # It came after the size, as in "Curry 7 oz 4 Packs", which nearly always means each.
+        return _Count(product.pack, each=-_SURE)
     found = [each for each in _measures(product.name) if each.unit in (PACK, "ct")]
     counts = [each for each in found if not each.weak and each.amount > 1 and not each.amount % 1]
     if len({each.amount for each in counts}) == 1:
-        return int(counts[0].amount), (counts[0].start, counts[0].end), True
-    if not counts and (pieces := _PIECES.search(product.name)):
-        return int(pieces[1]), pieces.span(), False
-    return 1, (0, 0), False
+        return _Count(int(counts[0].amount), start=counts[0].start, end=counts[0].end)
+    if not counts and (pieces := _PIECES.search(product.name)) and int(pieces[1]) > 1:
+        # "10 sticks" could just be what's inside.
+        return _Count(int(pieces[1]), pieces[2].lower(), *pieces.span(), each=_SURE, total=_SURE)
+    return None
+
+
+def _is_each(product: Product, size: Amount, count: _Count) -> bool | None:
+    """Whether a size is for each or for all, if what one of them can weigh says so."""
+    weight, unit = size
+    if unit != "oz":  # "Ice Bar 2.37 fl oz 8 Bars" is clear.
+        return True if product.pack > 1 else None
+    words = tokenize(product.name)
+    noodles = ("noodle" in words or "ramen" in words) and "broth" not in words
+    if (
+        weight * count.many > _HEAVIEST
+        or (count.what == "sticks" and weight > _BIGGEST_STICK)
+        or (noodles and weight > _BIGGEST_NOODLES and "soup" not in words)
+        or (product.store == HM and weight > _A_BITE and _cents(product) < _CHEAPEST * count.many)
+    ):
+        return False
+    smallest = _SMALLEST_PIECE.get(count.what, _SMALLEST)
+    if (noodles and weight <= _BIGGEST_RAMEN) or weight < smallest * count.many:
+        return True
+    return None
 
 
 def _cents(product: Product) -> int:
@@ -224,42 +274,56 @@ def _cents(product: Product) -> int:
 
 
 def settle(products: list[Product]) -> list[Product]:
-    """Work out from the prices whether "4 Pack, 5.3 oz" is the size of one or of all four.
+    """Work out whether "4 Pack, 5.3 oz" is the size of one or of all four.
 
     One of the two makes an ounce cost about as much as it does in the products most like it. If
     neither is clearly better, the size goes back into the name, which means that it isn't known.
     """
-    clear, unclear = [], []
+    clear, likely, unclear = [], [], []
     for product in products:
-        count, where, said = _count(product)
         size = parse_size(product.size)
-        stated = product.store not in _UNCLEAR or product.per_lb or product.pack > 1
-        if stated or count < 2 or not size or size[1] not in ("oz", "fl oz"):
-            clear.append(product)
+        weighed = size and size[1] in ("oz", "fl oz")
+        may_be = weighed and product.store in _UNCLEAR and not product.per_lb
+        if may_be and (count := _count(product)):
+            (likely if product.pack > 1 else unclear).append((product, size, count))
         else:
-            unclear.append((product, size, count, where, said))
-    index = SearchIndex(
-        [product for product in clear if product.amount and not _SEVERAL.search(product.name)]
-    )
-    settled = [_check(index, product) for product in clear]
+            clear.append(product)
+    index = _known(clear)
+    settled = [_check(index, product) for product in clear] + _judge(index, likely)
+    return settled + _judge(_known(settled), unclear)
+
+
+def _known(products: list[Product]) -> SearchIndex:
+    """The products that show what an ounce costs."""
+    known = (each for each in products if each.amount and not _SEVERAL.search(each.name))
+    return SearchIndex(list(known))
+
+
+def _judge(index: SearchIndex, labels: list[tuple[Product, Amount, _Count]]) -> list[Product]:
     # A brand packs all its flavors the same way, so judge those together.
     alike: dict[tuple, list[float]] = defaultdict(list)
-    for product, size, count, _, _ in unclear:
-        alike[product.brand, size, count].append(_fits_each(index, product, size, count))
-    for product, size, count, where, said in unclear:
-        fits = mean(alike[product.brand, size, count])
+    for product, size, count in labels:
+        alike[product.brand, size, count.many].append(_fits_each(index, product, size, count.many))
+    result = []
+    for product, size, count in labels:
+        fits = mean(alike[product.brand, size, count.many])
         if size[1] == "fl oz" and size[0] <= _BIGGEST_CAN:
             # The likes of "Soda 4PK, 12 fl oz" are nearly always cans or bottles.
             drink = product.aisle in ("drinks", "alcohol")
-            cans, sips = _CANS.search(product.name), size[0] / count < _SMALLEST_DRINK
+            cans, sips = _CANS.search(product.name), size[0] / count.many < _SMALLEST_DRINK
+            said = count.what == "packs"
             if (drink and (cans or (said and sips))) or (cans and (sips or fits > -_SURE)):
                 fits = _SURE
-        if fits >= _SURE:
-            product = replace(product, name=_without(product.name, [where]), pack=count)
-        elif said and fits > -_SURE:
-            product = replace(product, name=f"{product.name}, {product.size}", size="")
-        settled.append(product)
-    return settled
+        is_each = _is_each(product, size, count)
+        if is_each or (is_each is None and fits >= count.each):
+            name = _without(product.name, [(count.start, count.end)])
+            product = replace(product, name=name, pack=count.many)
+        elif is_each is None and fits > count.total:
+            product = replace(product, name=f"{product.name}, {product.size}", size="", pack=1)
+        else:
+            product = replace(product, pack=1)
+        result.append(product)
+    return result
 
 
 def _fits_each(index: SearchIndex, product: Product, size: Amount, count: int) -> float:

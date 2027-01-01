@@ -47,11 +47,12 @@ def test_tidying_whole_foods_labels(name, brand, aisle, expected):
         assert product.size == expected[1]
 
 
-def test_coffee_to_drink_is_with_the_drinks():
-    def aisle(size):
-        return tidy(Product(WF, f"Cold Brew, {size}", 499, aisle="coffee")).aisle
-
-    assert (aisle("11 FZ"), aisle("12 OZ")) == ("drinks", "coffee")
+@pytest.mark.parametrize(
+    ("size", "cents", "expected"),
+    [("11 FZ", 499, "drinks"), ("12 OZ", 499, "coffee"), ("8.8 OZ", 199, "drinks")],
+)
+def test_coffee_to_drink_is_with_the_drinks(size, cents, expected):
+    assert tidy(Product(WF, f"Coffee, {size}", cents, aisle="coffee")).aisle == expected
 
 
 def yogurts(*more):
@@ -113,6 +114,27 @@ def test_a_bundle_of_unknown_size_has_no_price_per_ounce(name, size, cents, know
     aisle = "drinks" if "Juice" in name else "snacks"
     found = settle([*mixes, Product(HM, name, cents, sku="1", size=size, aisle=aisle)])[-1]
     assert (found.pack, bool(found.amount), bool(found.unit_price_text())) == (known, known, known)
+
+
+@pytest.mark.parametrize(
+    ("name", "size", "pack", "cents", "expected"),
+    [
+        ("Instant Noodle 5 Pack", "2.65 oz", 1, 399, 5),
+        ("Udon Noodle Value Pack", "24 oz", 3, 899, 1),
+        ("Chicken Noodle Soup", "14.5 oz", 6, 1899, 6),
+        ("Coffee Mix 100 Sticks", "0.42 oz", 1, 2499, 100),
+        ("Latte 10 Sticks", "4.76 oz", 1, 999, 1),
+        ("Milk Tea 10 Bags", "7.06 oz", 1, 599, 1),
+        ("Choco Pie 12 Pcs", "0.98 oz", 1, 509, 12),
+        ("Ice Bar", "2.37 fl oz", 8, 799, 8),
+        # Nobody sells 30 of these together, or 9 for $4.99.
+        ("Custard", "24.3 oz", 30, 1299, 1),
+        ("Biscuit Sticks", "4.57 oz", 9, 499, 1),
+    ],
+)
+def test_what_one_can_weigh_says_if_a_size_is_for_all(name, size, pack, cents, expected):
+    [settled] = settle([Product(HM, name, cents, sku="1", size=size, pack=pack)])
+    assert (settled.pack, settled.size) == (expected, size)
 
 
 def test_other_stores_labels_are_clear():
