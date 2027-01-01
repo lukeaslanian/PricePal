@@ -134,8 +134,10 @@ It ends with a QR code that opens the list on your phone, and a barcode that has
 about your groceries. Everything runs in your browser, and your lists stay there, separate from the
 terminal app's.
 
-The round buttons at the top choose the colors: matcha, lavender or dark. They're the themes of the
-rest of lukeaslanian.com, and a choice made on either one counts for both.
+The top bar is the DC flag. Its two bars are boards like the ones in old train stations, and flip over
+to show what you added last and the cheapest store. Its three stars choose the colors: matcha,
+lavender or dark. They're the themes of the rest of lukeaslanian.com, and a choice made on either one
+counts for both.
 
 To run it yourself, you need [Rust](https://rustup.rs) and [Trunk](https://trunkrs.dev):
 
