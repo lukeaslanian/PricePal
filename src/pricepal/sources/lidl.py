@@ -44,6 +44,8 @@ _SAYS_LITTLE = re.compile(
     re.IGNORECASE,
 )
 _TRADEMARK = re.compile(r"^([^®™]+)[®™]")
+# A few names start with one of Lidl's own brands without saying that it's the brand.
+_OWN = re.compile(r"(?:Cien|Milbona|Solevita)(?= )")
 _TILE = re.compile(r'data-grid-data="([^"]*)"')
 # The prices shown to someone who hasn't picked a store are this one's.
 WEBSITE = "1001"
@@ -74,6 +76,8 @@ def _product(raw: dict[str, Any], aisle: str, store: str) -> Product | None:
     brand = capwords(full.removesuffix(name)) if full.endswith(name) else ""
     if not brand and (marked := _TRADEMARK.search(raw["keyfacts"]["title"])):
         brand = marked[1]
+    if not brand and (own := _OWN.match(name)):
+        brand = own[0]
     rest = name[len(brand) + 1 :]
     # "Milbona whole milk" is whole milk, but "Cheerios family size" needs its brand.
     if name.lower().startswith(f"{brand.lower()} ") and _SAYS_LITTLE.sub("", rest).strip(" ,-"):

@@ -48,11 +48,38 @@ def test_tidying_whole_foods_labels(name, brand, aisle, expected):
 
 
 @pytest.mark.parametrize(
-    ("size", "cents", "expected"),
-    [("11 FZ", 499, "drinks"), ("12 OZ", 499, "coffee"), ("8.8 OZ", 199, "drinks")],
+    ("name", "aisle", "cents", "expected"),
+    [
+        ("Coffee, 11 FZ", "coffee", 499, "drinks"),
+        ("Coffee, 12 OZ", "coffee", 499, "coffee"),
+        ("Coffee, 8.8 OZ", "coffee", 199, "drinks"),
+        ("Coffee Mix 20 Sticks, 9.5 OZ", "drinks", 879, "coffee"),
+        ("Honey Citron Tea, 35 OZ", "coffee", 799, "coffee"),
+        ("Iced Green Tea, 16 OZ", "drinks", 259, "drinks"),
+        ("Energy Black Tea, 18 CT", "drinks", 419, "coffee"),
+        ("Iced Tea, 4 CT", "drinks", 699, "drinks"),
+        ("Green Tea Kombucha Bags, 16 CT", "coffee", 569, "coffee"),
+        ("Zero Sugar Soda - Root Beer, 4-Pack", "coffee", 699, "drinks"),
+        ("Apple Cider, 64 FZ", "produce", 449, "drinks"),
+        ("Juice Oranges, 4 LB", "produce", 599, "produce"),
+    ],
 )
-def test_coffee_to_drink_is_with_the_drinks(size, cents, expected):
-    assert tidy(Product(WF, f"Coffee, {size}", cents, aisle="coffee")).aisle == expected
+def test_what_is_ready_to_drink_is_with_the_drinks(name, aisle, cents, expected):
+    assert tidy(Product(WF, name, cents, aisle=aisle)).aisle == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "aisle", "expected"),
+    [
+        ("Whole Milk", "dairy", "64 fl oz"),
+        ("Apple Juice", "coffee", "64 fl oz"),
+        ("Goat Milk Cheese", "dairy", "64 oz"),
+        ("Whole Milk Yogurt", "dairy", "64 oz"),
+        ("Dry Milk", "pantry", "64 oz"),
+    ],
+)
+def test_drinks_are_measured_in_fluid_ounces(name, aisle, expected):
+    assert tidy(Product(HM, name, 599, size="64 oz", aisle=aisle)).size == expected
 
 
 def yogurts(*more):
@@ -155,6 +182,27 @@ def test_products_join_the_aisle_of_others_like_them():
     # Once known, it stays known.
     old = [Product(WF, "Gadget", 399, sku="odd", aisle="home")]
     assert clean([odd], old)[0].aisle == "home"
+
+
+@pytest.mark.parametrize(
+    ("aisle", "size", "expected"),
+    [
+        ("alcohol", "16 oz", "pantry"),
+        ("home", "16 oz", "pantry"),
+        # That's a whiskey.
+        ("alcohol", "25 fl oz", "alcohol"),
+        # Close enough, and the store may have a reason.
+        ("bakery", "16 oz", "bakery"),
+    ],
+)
+def test_food_in_the_wrong_aisle_is_moved(aisle, size, expected):
+    shelf = [
+        Product(LD, f"{kind} peanut butter", 299, sku=kind, size="16 oz", aisle="pantry")
+        for kind in ("Creamy", "Crunchy", "Natural")
+    ]
+    odd = Product(LD, "Smooth peanut butter", 199, sku="odd", size=size, aisle=aisle)
+    aisles = {product.sku: product.aisle for product in clean([*shelf, odd], [])}
+    assert aisles["odd"] == expected
 
 
 def test_cleaning_twice_changes_nothing(catalogs):

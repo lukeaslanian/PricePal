@@ -265,7 +265,8 @@ def test_lidl(site):
         "?offset=0": tile() * lidl._PAGE,
         "?offset=48": tile(productId=12, keyfacts={"title": "bananas"}, fullTitle="", price=loose)
         + tile(productId=13, keyfacts={"title": "eggs"}, fullTitle="eggs", price=eggs)
-        + tile(productId=14, keyfacts=named, fullTitle="Cheerios® family size"),
+        + tile(productId=14, keyfacts=named, fullTitle="Cheerios® family size")
+        + tile(productId=16, keyfacts={"title": "Cien soap"}, fullTitle="Cien soap"),
         # The page before was short, but wasn't the last.
         "?offset=96": tile(productId=15),
         "?offset=144": "",
@@ -285,6 +286,7 @@ def test_lidl(site):
     assert products["12"].per_lb
     assert products["13"].amount == (12, "ct")
     assert (products["14"].name, products["14"].brand) == ("Cheerios family size", "Cheerios")
+    assert (products["16"].name, products["16"].brand) == ("Soap", "Cien")
     assert "15" in products
 
     catalog = lidl.download("1449")

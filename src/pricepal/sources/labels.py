@@ -26,7 +26,7 @@ from pricepal.sizes import (
     same_size,
     without_sizes,
 )
-from pricepal.words import HOME, WEIGHS, tokenize
+from pricepal.words import HOME, NEAR, WEIGHS, tokenize
 
 _SPELLINGS = {
     "fl oz": r"fl\.? ?oz|fz|fluid ounces?",
@@ -88,9 +88,13 @@ _HEAVIEST = 400  # All together: that's 25 lb.
 _A_BITE = 3
 _CHEAPEST = 70
 _BIGGEST_BOTTLE = 300
+# What's poured, whichever part of the shop has it.
+_POURED = {"cider", "juice", "kombucha", "lemonade", "soda"}
+_BREWED = {"coffee", "latte", "tea"}
 # Coffee and tea at less than 30 cents an ounce is in a bottle or a can, ready to drink.
 _BIGGEST_COFFEE = 17
 _CHEAPEST_TO_BREW = 30
+_FEWEST_BAGS = 10
 # A can that costs this much, at this many times the typical price, must come with more of them.
 _DEAR = 450
 _TOO_DEAR = 5
@@ -98,6 +102,9 @@ _TOO_DEAR_FOR_SEVERAL = 2
 # Three products at least this much like another are in the same aisle as it 98% of the time.
 _ALIKE = 0.4
 _AGREE = 3
+# Stores sometimes put food among the cleaning supplies, but a salad bowl does belong there.
+_MIXED_UP = ("bakery", "home")
+_VERY_ALIKE = 0.5
 
 
 def spell(size: str) -> str:
@@ -201,7 +208,16 @@ def tidy(product: Product) -> Product:
     ]
     if name := _without(product.name, repeated):
         product = replace(product, name=name)
-    return replace(product, size=product.size or _loose(product), aisle=_aisle(product))
+    product = replace(product, size=product.size or _loose(product), aisle=_aisle(product))
+    if size and size[1] == "oz" and _is_poured(product):
+        product = replace(product, size=f"{size[0]:g} fl oz")  # As in "Whole Milk, 64 oz".
+    return product
+
+
+def _is_poured(product: Product) -> bool:
+    word = food(product)
+    milk = word == "milk" and "cheese" not in tokenize(product.name)
+    return product.aisle in ("dairy", "drinks") and (milk or word in _POURED)
 
 
 def _loose(product: Product) -> str:
@@ -213,13 +229,19 @@ def _loose(product: Product) -> str:
 
 
 def _aisle(product: Product) -> str:
-    """Coffee and tea that's ready to drink belongs with the other drinks."""
-    if product.aisle != "coffee" or not product.amount:
+    """Keep what's ready to drink together: not in with the fruit, nor with tea and coffee."""
+    words = tokenize(product.name)
+    if product.aisle in ("coffee", "produce") and food(product) in _POURED and "tea" not in words:
+        return "drinks"
+    brewed = product.aisle == "drinks" and not _BREWED.isdisjoint(words)
+    if not product.amount or not (brewed or product.aisle == "coffee"):
         return product.aisle
     size, unit = product.amount
+    if unit == "ct":
+        return "coffee" if size >= _FEWEST_BAGS else product.aisle
     # A can of it may well say "8.81 oz", like a bag of ground coffee.
-    cheap = size <= _BIGGEST_COFFEE and _cents(product) < _CHEAPEST_TO_BREW * size
-    return "drinks" if unit == "fl oz" or (unit == "oz" and cheap) else "coffee"
+    cheap = _cents(product) < _CHEAPEST_TO_BREW * size and (brewed or size <= _BIGGEST_COFFEE)
+    return "drinks" if unit == "fl oz" or cheap else "coffee"
 
 
 class _Count(NamedTuple):
@@ -366,7 +388,7 @@ def _typical(index: SearchIndex, product: Product, unit: str) -> float | None:
 
 
 def _guess_aisles(products: list[Product]) -> list[Product]:
-    """Put products in no category where the three most like them are, if those agree.
+    """Put products where the three most like them are, if their own aisle is missing or wrong.
 
     Eggs and the like have a usual aisle if nothing else helps.
     """
@@ -374,13 +396,30 @@ def _guess_aisles(products: list[Product]) -> list[Product]:
     result = []
     for product in products:
         if not product.aisle:
-            aisles = [each.aisle for each in index.alike(product, _ALIKE)[:_AGREE]]
-            if len(aisles) < _AGREE or len(set(aisles)) > 1:
-                aisles = list(HOME.get(food(product), ()))
-            if len(set(aisles)) == 1:
-                product = replace(product, aisle=aisles[0])
+            aisle = _aisle_of_others(index, product, _ALIKE)
+            usual = HOME.get(food(product), ())
+            if not aisle and len(usual) == 1:
+                (aisle,) = usual
+            product = replace(product, aisle=aisle)
+        elif _may_be_wrong(product):
+            aisle = _aisle_of_others(index, product, _VERY_ALIKE)
+            if aisle and (product.aisle, aisle) not in NEAR:
+                product = replace(product, aisle=aisle)
         result.append(product)
     return result
+
+
+def _may_be_wrong(product: Product) -> bool:
+    """Lidl has had milk among the cleaning supplies, and peanut butter in with the wine."""
+    solid = product.amount is not None and product.amount[1] == "oz"
+    return product.aisle in _MIXED_UP or (product.aisle == "alcohol" and solid)
+
+
+def _aisle_of_others(index: SearchIndex, product: Product, least: float) -> str:
+    """The aisle that the three products most like this one agree on, if they do."""
+    others = index.alike(replace(product, aisle=""), least)
+    aisles = [other.aisle for other in others if other.sku != product.sku][:_AGREE]
+    return aisles[0] if len(aisles) == _AGREE and len(set(aisles)) == 1 else ""
 
 
 def clean(products: list[Product], old: list[Product]) -> list[Product]:
