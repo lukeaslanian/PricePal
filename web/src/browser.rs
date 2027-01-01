@@ -33,9 +33,9 @@ fn problem(error: JsValue) -> String {
     message.unwrap_or_else(|| "Try again later.".to_owned())
 }
 
-async fn read_file(file: Promise) -> Result<Vec<u8>, String> {
+async fn read_file(file: Promise) -> Result<String, String> {
     let bytes = JsFuture::from(file).await.map_err(problem)?;
-    Ok(Uint8Array::new(&bytes).to_vec())
+    String::from_utf8(Uint8Array::new(&bytes).to_vec()).map_err(|error| error.to_string())
 }
 
 /// Every store's files, once it's known which stores there are.
@@ -50,7 +50,7 @@ pub async fn files() -> Result<Vec<Files>, String> {
 }
 
 impl Files {
-    pub async fn read(self) -> Result<(Vec<u8>, Vec<u8>), String> {
+    pub async fn read(self) -> Result<(String, String), String> {
         // The app works without the history, so don't mind if it's missing.
         let history = read_file(self.history).await.unwrap_or_default();
         Ok((read_file(self.prices).await?, history))

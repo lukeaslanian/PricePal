@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, fields
 from decimal import ROUND_HALF_UP, Decimal
-from functools import cache
 from typing import Any
+
+from pricepal.sizes import Amount, parse_size
 
 TJ = "TJ"
 WF = "WF"
@@ -24,6 +24,25 @@ STORE_NAMES = {
     HM: "H Mart",
 }
 
+# Where stores shelve things. Coffee and tea to drink right away are with the drinks.
+AISLES = (
+    "produce",
+    "meat",
+    "seafood",
+    "dairy",
+    "deli",
+    "bakery",
+    "frozen",
+    "pantry",
+    "snacks",
+    "coffee",
+    "drinks",
+    "alcohol",
+    "health",
+    "home",
+    "baby",
+    "pet",
+)
 
 # Brands each store owns, by how the brand starts. Trader Joe's sells little else. "Produce" and
 # the like are how Whole Foods labels loose fruit, vegetables, meat and fish.
@@ -80,78 +99,6 @@ def money(cents: int) -> str:
     return f"{sign}${abs(cents) // 100:,}.{abs(cents) % 100:02d}"
 
 
-_NUMBER = r"(\d+(?:\.\d+)?)"
-# Each size becomes an amount in one of three base units: fl oz, oz or ct.
-_UNITS = [
-    (r"fl\.? ?oz|fz", "fl oz", 1),
-    (r"ounces?|oz", "oz", 1),
-    (r"pounds?|lbs?", "oz", 16),
-    (r"gallons?|gl|gal", "fl oz", 128),
-    (r"quarts?|qt", "fl oz", 32),
-    (r"pints?|pt", "fl oz", 16),
-    (r"ml", "fl oz", 1 / 29.5735),
-    (r"liters?|lt|l", "fl oz", 33.814),
-    # Only at the end of a phrase, because "20g Protein" is nutrition rather than size.
-    (r"(?:grams?|gr|g)(?= ?(?:$|[,)]))", "oz", 1 / 28.3495),
-    (r"count|ct|each", "ct", 1),
-    (r"doz(?:en)?", "ct", 12),
-]
-_SIZES = [
-    (re.compile(rf"{_NUMBER}[ -]?(?:{names})\b", re.IGNORECASE), base, factor)
-    for names, base, factor in _UNITS
-]
-MULTIPACK = re.compile(r"(\d+) ?-?(?:pk|packs?)\b|\bpack of (\d+)\b", re.IGNORECASE)
-_TIMES = re.compile(r"\b(\d+) ?x ?[\d.]+ ?(?:fl|oz|fz|ml)\b", re.IGNORECASE)
-_BIGGEST_CAN = 20  # fl oz
-
-
-@cache
-def parse_size(name: str) -> tuple[float, str] | None:
-    """Return ``(amount, base unit)`` for the package size in a product name.
-
-    "Soda 4PK, 12 fl oz" is four 12 fl oz cans. Returns None when there is no size, or when it's
-    unclear: in "Yogurt 4 Pack, 16 oz" the 16 oz could be one tub or all four.
-    """
-    # A set, because "Eggs 12 Count, 12 ct" only says it twice.
-    sizes = {
-        (float(amount) * factor, base)
-        for pattern, base, factor in _SIZES
-        for amount in pattern.findall(name)
-    }
-    if len(sizes) != 1:
-        return None
-    [(amount, unit)] = sizes
-    if times := _TIMES.search(name):  # "4 x 250 ml"
-        amount *= int(times[1])
-    elif pack := MULTIPACK.search(name):
-        if unit != "fl oz" or amount > _BIGGEST_CAN:
-            return None
-        amount *= int(pack[1] or pack[2])
-    return (amount, unit) if amount else None
-
-
-# About how many ounces one weighs, for things sold both singly and by the pound.
-ONE_WEIGHS = {
-    "apple": 7,
-    "avocado": 6,
-    "banana": 6,
-    "cucumber": 11,
-    "grapefruit": 14,
-    "lemon": 4,
-    "lime": 3,
-    "mango": 11,
-    "nectarine": 6,
-    "onion": 9,
-    "orange": 8,
-    "peach": 6,
-    "pear": 7,
-    "pepper": 6,
-    "potato": 9,
-    "tomato": 6,
-    "zucchini": 7,
-}
-
-
 @dataclass(frozen=True)
 class Product:
     store: str
@@ -160,7 +107,9 @@ class Product:
     sku: str = ""
     brand: str = ""
     size: str = ""
-    pack: int = 1  # For multipacks whose name gives only the size of one can.
+    aisle: str = ""  # One of AISLES, or nothing if the store doesn't say.
+    # For multipacks whose name gives only the size of one can. 0 if it doesn't say how many.
+    pack: int = 1
     per_lb: bool = False
     in_stock: bool = True
     # What it costs off sale and, at Whole Foods, what Prime members pay and the sale's last day.
@@ -184,10 +133,10 @@ class Product:
         return f"{name} ({self.pack}-pack)" if self.pack > 1 else name
 
     @property
-    def amount(self) -> tuple[float, str] | None:
+    def amount(self) -> Amount | None:
         """How much one unit of the price buys, or None if that isn't known."""
         size = (16.0, "oz") if self.per_lb else parse_size(self.size or self.name)
-        return (size[0] * self.pack, size[1]) if size else None
+        return (size[0] * self.pack, size[1]) if size and self.pack else None
 
     def price(self, prime: bool = False) -> int:
         if prime and self.prime_cents is not None:

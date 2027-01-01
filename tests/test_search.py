@@ -1,7 +1,9 @@
+from dataclasses import replace
+
 import pytest
 
-from pricepal.models import HM, LD, TJ, WF, Product
-from pricepal.search import SearchIndex, line_up
+from pricepal.models import HM, LD, TJ, WF, WG, Product
+from pricepal.search import SearchIndex, asked_size, comparable, line_up
 
 
 def names(query, *products, **kwargs):
@@ -118,6 +120,67 @@ def test_the_everyday_kind_comes_first():
     assert names("milk", "Oat Milk", "Organic Whole Milk", "Whole Milk")[0] == "Whole Milk"
 
 
+@pytest.mark.parametrize(
+    ("query", "best", "other"),
+    [
+        ("bacon", "Uncured Hickory Smoked Bacon Slices", "Turkey Bacon"),
+        ("bacon", "Applewood Bacon", "Plant-Based Bacon"),
+        ("turkey bacon", "Uncured Turkey Bacon", "Bacon"),
+        ("oat milk", "Oat Milk, Simple", "Oat Milk, Chocolate"),
+        ("soy milk", "Soymilk (Sweetened, in a Box)", "Soymilk (Black Sesame)"),
+        ("yogurt", "Plain Greek Yogurt", "Strawberry Yogurt"),
+        ("pretzels", "Pretzels, Dry Roasted", "Pretzel Buns"),
+        ("dish soap", "Liquid Dish Soap Citrus Scent", "Dish Soap Dispenser Pump"),
+        ("rice", "Extra Long Grain White Rice", "Instant White Rice"),
+        ("white rice", "Jasmine Rice from Thailand", "Brown Jasmine Rice"),
+        ("chicken breast", "Organic Free Range Chicken Breasts", "Pesto Chicken Breast"),
+        ("tortilla chips", "White Corn Tortilla Chips", "Quinoa Infused Tortilla Chips"),
+    ],
+)
+def test_lookalikes_come_later(query, best, other):
+    assert names(query, other, best)[0] == best
+
+
+def test_the_aisle_says_what_something_is():
+    def first(query, *products):
+        shelf = [Product(WF, name, 100, aisle=aisle) for name, aisle in products]
+        return SearchIndex(shelf).search(query)[0].name
+
+    assert first("ginger", ("Ginger", "health"), ("Ginger Root", "produce")) == "Ginger Root"
+    assert first("eggs", ("Eggs", "snacks"), ("Brown Eggs", "dairy")) == "Brown Eggs"
+    peas = (("Sweet Peas", "pantry"), ("Petite Peas", "frozen"))
+    assert first("frozen peas", *peas) == "Petite Peas"
+    assert first("canned peas", *peas) == "Sweet Peas"
+
+
+@pytest.mark.parametrize(
+    ("query", "size", "name"),
+    [
+        ("2 lb Ground Beef", (32, "oz"), "ground beef"),
+        ("18 large eggs", (18, "ct"), "large eggs"),
+        ("6 bananas", (36, "oz"), "bananas"),
+        ("gallon of milk", (128, "oz"), "of milk"),
+        ("6 yogurts", None, "6 yogurts"),
+        ("milk", None, "milk"),
+    ],
+)
+def test_reading_how_much_is_asked_for(query, size, name):
+    asked, rest = asked_size(query)
+    assert (asked, " ".join(rest.split())) == (size, name)
+
+
+def test_amounts_are_turned_into_ounces():
+    def ounces(name, size, aisle=""):
+        return comparable(Product(WF, name, 100, size=size, aisle=aisle))
+
+    assert ounces("Organic Lemons", "6 ct", "produce") == (24, "oz")
+    assert ounces("Lemon Cookies", "6 ct", "snacks") == (6, "ct")
+    assert ounces("Whole Milk", "1 gallon", "dairy") == (128, "oz")
+    # A pint of berries weighs about 12 ounces.
+    assert ounces("Blueberries", "1 pint", "produce") == (12, "oz")
+    assert ounces("Blueberries", "") is None
+
+
 def test_only_unknown_words_are_taken_for_typos():
     assert names("flour", "All-Purpose Flour", "Four Cheese Pizza") == ["All-Purpose Flour"]
     assert names("flourr", "All-Purpose Flour") == ["All-Purpose Flour"]
@@ -168,6 +231,84 @@ def test_a_list_only_takes_the_thing_itself():
     assert lined_up("peanut butter", indexes, sure=True) == [
         {TJ: "Peanut Butter", WF: "Peanut Butter"}
     ]
+
+
+def shelf(store, *products):
+    return SearchIndex(
+        [
+            Product(store, name, cents, sku=f"{name} {size}", size=size, aisle="pantry")
+            for name, size, cents in products
+        ]
+    )
+
+
+def test_a_word_that_another_store_knows_is_no_typo():
+    indexes = shelves(TJ=["Chickpeas"], HM=["Chicken Broth"])
+    assert lined_up("chickpeas", indexes) == [{TJ: "Chickpeas"}]
+
+
+def test_tiny_packages_only_come_first_when_asked_for():
+    indexes = {
+        TJ: shelf(TJ, ("Corn Chips", "12 oz", 299)),
+        WF: shelf(WF, ("Corn Chips", "1 oz", 179), ("Sea Salt Corn Chips", "10 oz", 399)),
+        LD: shelf(LD, ("Corn Chips", "13 oz", 219)),
+    }
+    [row] = line_up(indexes, "corn chips", rows=1, sure=True)
+    assert row[WF].size == "10 oz"
+    [row] = line_up(indexes, "1 oz corn chips", rows=1, sure=True)
+    assert row[WF].size == "1 oz"
+
+
+def test_lists_take_the_size_that_costs_least():
+    indexes = {
+        TJ: shelf(TJ, ("Strawberries", "1 lb", 549), ("Strawberries", "2 lb", 699)),
+        WF: shelf(WF, ("Strawberries", "1 lb", 299), ("Strawberries", "2 lb", 899)),
+        LD: shelf(LD, ("Strawberries", "2 lb", 499)),
+        WG: shelf(WG, ("Strawberries", "2 lb", 549)),
+    }
+    [row] = line_up(indexes, "strawberries", rows=1, sure=True)
+    assert {store: product.size for store, product in row.items()} == {
+        TJ: "2 lb",
+        WF: "1 lb",
+        LD: "2 lb",
+        WG: "2 lb",
+    }
+    [row] = line_up(indexes, "1 lb strawberries", rows=1, sure=True)
+    assert (row[TJ].size, row[WF].size) == ("1 lb", "1 lb")
+
+
+def test_more_for_the_same_price_is_better():
+    cola = [Product(WF, "Cola", 779, size="12 fl oz", pack=pack) for pack in (6, 12)]
+    indexes = {WF: SearchIndex(cola), LD: shelf(LD, ("Cola", "67.6 fl oz", 99))}
+    [row] = line_up(indexes, "cola", rows=1, sure=True)
+    assert row[WF].pack == 12
+
+
+def test_things_in_stock_come_first():
+    milk = Product(TJ, "Whole Milk", 399, size="0.5 gallon")
+    gone = replace(milk, cents=199, in_stock=False)
+    small = Product(TJ, "Large Eggs", 299, size="12 ct", in_stock=False)
+    index = SearchIndex([gone, milk, small])
+    assert index.search("whole milk") == [milk, gone]
+    # Not even at a lower price.
+    assert line_up({TJ: index}, "whole milk", rows=1, sure=True) == [{TJ: milk}]
+    assert line_up({TJ: index}, "eggs", rows=1, sure=True) == [{TJ: small}]
+
+
+def test_something_similar_is_better_than_nothing():
+    indexes = {
+        TJ: shelf(TJ, ("Smoked Ham", "8 oz", 499)),
+        LD: shelf(LD, ("Smoked Ham", "8 oz", 399)),
+        WF: shelf(WF, ("Black Forest Ham", "6 oz", 699)),
+    }
+    assert line_up(indexes, "ham", rows=1, sure=True)[0].keys() == {TJ, WF, LD}
+
+
+def test_an_aisle_far_away_holds_something_else():
+    tea = Product(TJ, "Ginger", 100, aisle="produce")
+    pills = Product(WF, "Ginger", 100, aisle="health")
+    indexes = {TJ: SearchIndex([tea]), WF: SearchIndex([pills])}
+    assert line_up(indexes, "ginger") == [{TJ: tea}, {WF: pills}]
 
 
 @pytest.mark.parametrize("query", ["flour", "eggs", "whole milk", "black beans", "olive oil"])

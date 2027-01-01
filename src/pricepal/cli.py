@@ -202,6 +202,10 @@ def _find_stores(console: Console, place: str) -> int:
     return 0
 
 
+def _name(product: Product) -> Text:
+    return Text(product.full_name + ("" if product.in_stock else " (out of stock)"))
+
+
 def _search(console: Console, catalogs: list[Catalog], query: str, limit: int, prime: bool) -> int:
     found = False
     for catalog in catalogs:
@@ -218,7 +222,7 @@ def _search(console: Console, catalogs: list[Catalog], query: str, limit: int, p
         table.add_column("Per unit", justify="right")
         table.add_column("Product")
         for product in products:
-            name = Text(product.full_name + ("" if product.in_stock else " (out of stock)"))
+            name = _name(product)
             if bargain := history.bargain(product, date.today()):
                 name.append(f"  {bargain}", style="bold green")
             table.add_row(product.price_text(prime), product.unit_price_text(prime), name)
@@ -295,7 +299,7 @@ def _list(console: Console, catalogs: dict[str, Catalog], args: argparse.Namespa
                 table.add_row(
                     Text(line.label),
                     f"{amount} lb" if product.per_lb else str(amount),
-                    Text(product.full_name),
+                    _name(product),
                     money(cheapest[0]),
                 )
         console.print(table)

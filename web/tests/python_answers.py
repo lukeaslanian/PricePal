@@ -1,6 +1,7 @@
 """Print what the Python version answers, for same_as_python.rs to compare with the Rust version."""
 
 import json
+import random
 import sys
 import tempfile
 from dataclasses import asdict, replace
@@ -12,16 +13,34 @@ from pricepal.basket import Basket
 from pricepal.catalog import BUNDLED, Catalog
 from pricepal.history import History
 from pricepal.models import STORE_NAMES
-from pricepal.search import SearchIndex, line_up
+from pricepal.search import SearchIndex, asked_size, line_up
+from pricepal.sizes import parse_size, without_sizes
+from pricepal.words import tokenize
 
 QUERIES = """
 carrots|organic carrots|bananas|butter|unsalted butter|irish butter|peanut butter|almond milk
 almondmilk|oat milk|whole milk|milk|eggs|large eggs|chicken breast|chicken|2 lb ground beef|salmon
 bacon|tofu|hummus|greek yogurt|cheddar cheese|parmesan|spinach|baby spinach|avocados|tomatoes
 potatoes|3 onions|apples|frozen berries|olive oil|chocolate milk|extra virgin olive oil|vinegar
-pasta|spaghetti|pasta sauce|rice|brown rice|black beans|bread|sourdough|bagels|tortilla chips|salsa
+pasta|spaghetti|pasta sauce|rice|white rice|brown rice|jasmine rice|black beans|bread|sourdough
+bagels|tortilla chips|potato chips|pretzels|popcorn|salsa
 dark chocolate|ice cream|coffee|green tea|soda|orange juice|honey|flour|flower|almond flour|cookies
 brocoli|tomatos|chedar chese|parm|choc|365|rosé|jalapeño|trader joe's|7up|a|the|zzzz|mac and cheese
+gallon of milk|18 large eggs|1 1/2 lb ground beef|2% milk|half & half|12 pack soda|64 fl oz oat milk
+turkey bacon|ham|sausage|shrimp|tuna in water|canned tuna|frozen peas|fresh salmon|canned corn
+frozen|strawberries|blueberries|lemons|ginger|garlic|sweet potatoes|green onions|scallions|cilantro
+mushrooms|tea|black tea|sparkling water|seltzer|beer|red wine|apple cider vinegar|soy sauce|mayo
+ketchup|sugar|cereal|granola bars|chickpeas|garbanzo beans|diced tomatoes|chicken broth|maple syrup
+vanilla extract|toilet paper|paper towels|dish soap|trash bags|shampoo|toothpaste|diapers|dog food
+kimchi|ramen|gochujang|flourr|yoghurt|pop corn|ice cream sandwiches|peanut butter cups|vegan butter
+imitation crab|pickles
+½ lb ham|12|6 pack|%|()|, -|🍎|김치|milk milk milk|no sugar|with milk|in|organic|store brand|x 2
+""".replace("\n", "|").strip("|")
+SIGNS = "0123456789abcx%&'()[]{}.,:;*/-_½⅔⁄×²éñßİﬁ™®①’\u0301\u00a0 \n"
+PIECES = """
+ - | – |1/2|1 1/2|12|1,000|김치|日本|🍎|pack of | pack| fl oz|lb| ct|dozen |half | eggs| multipack
+bags|tea bags|gallon |two |and |in |with |no | x3|2 x |- [ ] |1. | sq ft|g|ml|frozen |flavor
+ [organic]| [Store  Brand]| {TJ:1 WF:-}
 """.replace("\n", "|").strip("|")
 LIST = """
 - [ ] 2 whole milk
@@ -37,6 +56,9 @@ bananas x6
 dozen eggs
 a dozen eggs
 18 eggs
+gallon of milk x2
+1/2 lb ham [organic]
+two pounds of apples
 zzzz
 lemons
 Peanut Butter & jelly, crunchy
@@ -70,6 +92,38 @@ def search(query):
         "rows": skus(line_up(indexes, query, rows=8)),
         "sure": skus(line_up(indexes, query, prefer=prefer, rows=2, sure=True)),
     }
+
+
+def odd_texts():
+    """Names of products, whole and cut up, with whatever else a label or a list might say."""
+    random.seed(1)
+    names = [f"{p.name} {p.size}" for each in products.values() for p in each]
+    yield from names
+    pieces = [*SIGNS, *PIECES.split("|")]
+    for _ in range(8000):
+        text = [random.choice(pieces) for _ in range(random.randint(0, 6))]
+        for _ in range(random.randint(0, 2)):
+            name = random.choice(names)
+            start, end = sorted(random.choices(range(len(name) + 1), k=2))
+            text.append(name[start:end])
+        random.shuffle(text)
+        yield "".join(text)
+
+
+def reading(text):
+    """Everything there is to read in some text."""
+
+    def size(amount):
+        return f"{float(amount[0])!r} {amount[1]}" if amount else ""
+
+    def item(line, picked):
+        picked = [f"{store}:{picked[store]}" for store in STORE_NAMES if store in picked]
+        return f"{line.quantity} x {line.label} [{line.prefer}] {picked}"
+
+    asked, name = asked_size(text)
+    items = " + ".join(item(*each) for each in shopping_list.parse(text))
+    left = without_sizes(text.lower())
+    return [text, " ".join(tokenize(text)), size(parse_size(text)), size(asked), name, left, items]
 
 
 def bargains():
@@ -129,6 +183,7 @@ with tempfile.TemporaryDirectory() as folder:
             ]
             for store, each in products.items()
         },
+        "texts": [reading(text) for text in dict.fromkeys(odd_texts())],
         "searches": [search(query) for query in queries],
         "list": LIST + "\n".join(queries[:25]),
         "written": shopping_list.write(basket.lines),

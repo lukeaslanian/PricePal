@@ -69,7 +69,7 @@ fn Label(
     let lowest = Memo::new(move |_| {
         let (line, prime) = (line.read(), state.prime.get());
         let (cents, store) = line.as_ref()?.cheapest(&state.stores.read(), prime)?;
-        let product = &line.as_ref()?.products[&store];
+        let product = line.as_ref()?.products.get(&store)?;
         let each = product.price(prime) == cents;
         Some((if each { product.price_text(prime) } else { money(cents) }, store))
     });

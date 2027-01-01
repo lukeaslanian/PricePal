@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from pricepal.basket import Basket, Line, Plan, match
-from pricepal.models import LD, TJ, WF, Product, money, parse_size, to_cents
+from pricepal.models import LD, TJ, WF, Product, money, to_cents
 from pricepal.search import SearchIndex
 
 
@@ -20,34 +20,6 @@ def wf(cents, **kwargs):
 def test_money_is_exact():
     assert [to_cents(x) for x in ("0.29", "4.99", "19.99", "5")] == [29, 499, 1999, 500]
     assert [money(x) for x in (5, 499, 123456, -250)] == ["$0.05", "$4.99", "$1,234.56", "-$2.50"]
-
-
-@pytest.mark.parametrize(
-    ("name", "size"),
-    [
-        ("Beans, 15.5 oz", (15.5, "oz")),
-        ("Carrots (5 Pound)", (80, "oz")),
-        ("Milk, 1 gallon", (128, "fl oz")),
-        ("Almondmilk (64 Fl Oz)", (64, "fl oz")),
-        ("Eggs 18 Count", (18, "ct")),
-        ("12 Doz", (144, "ct")),
-        ("Broth, 32 FZ", (32, "fl oz")),
-        ("Carrots 5lb Bag", (80, "oz")),
-        ("Lemons", None),
-        ("Soda, 4PK, 12 fl oz", (48, "fl oz")),
-        ("Water, 12 Fl Oz (pack of 12)", (144, "fl oz")),
-        ("Rose Wine, 4 X 250 Ml Cans", (pytest.approx(33.814, abs=0.001), "fl oz")),
-        ("Apple Sauce Cups, 6 x 4oz (Pack of 1)", (24, "oz")),
-        ("Soda 12-pack, 144 fl oz", None),
-        ("Yogurt 4 Pack, 16 oz", None),
-        ("Bars 4 Count, 5 OZ", None),
-        ("Powder - 5g Fiber", None),
-        ("Chocolate, 100 g", (100 / 28.3495, "oz")),
-        ("Nothing, 0 oz", None),
-    ],
-)
-def test_parse_size(name, size):
-    assert parse_size(name) == size
 
 
 def line(label="thing", quantity=1, **cents):
@@ -80,8 +52,15 @@ def test_a_stop_for_something_no_other_store_has_is_always_worth_it():
 def test_advice_without_anything_to_buy():
     assert Basket().advice([TJ, WF]).best is None
     assert Basket([line("nowhere")]).advice([TJ]).best is None
-    # Two stores are no plan when one of them is never cheaper.
+
+
+def test_more_stores_are_only_offered_when_that_costs_less():
+    # Whole Foods is never cheaper.
     assert Basket([line(TJ=1, WF=2)]).advice([TJ, WF]).pair is None
+    # Lidl is the cheapest place for both things, and a third store has nothing to add.
+    basket = Basket([line(TJ=300, WF=400, LD=100), line(TJ=500, WF=400, LD=200)])
+    advice = basket.advice([TJ, WF, LD])
+    assert (advice.best, advice.pair, advice.trio) == (Plan((LD,), 300, 0), None, None)
 
 
 def test_prime_prices_apply_only_where_they_exist():
@@ -113,6 +92,28 @@ def test_single_fruit_is_compared_with_fruit_by_the_pound():
     assert (bananas.packs(TJ), bananas.packs(WF)) == (3, 1)
     six = replace(bananas, label="6 bananas")
     assert (six.packs(TJ), six.packs(WF)) == (6, 2)
+
+
+def test_bags_of_fruit_are_compared_with_single_ones():
+    avocados = Line(
+        "avocados",
+        {
+            TJ: Product(TJ, "Avocados", 449, size="4 ct", aisle="produce"),
+            LD: Product(LD, "Avocado", 89, size="1 each", aisle="produce"),
+        },
+    )
+    assert (avocados.packs(TJ), avocados.packs(LD)) == (1, 4)
+    assert avocados.cheapest([TJ, LD]) == (356, LD)
+
+
+def test_a_pack_of_unknown_size_counts_as_one():
+    yogurts = {
+        TJ: Product(TJ, "Yogurt", 100, size="5.3 oz"),
+        WF: Product(WF, "Yogurt Multipack", 499, size="5.3 oz", pack=0),
+    }
+    line = Line("32 oz yogurt", yogurts)
+    assert (line.packs(TJ), line.packs(WF)) == (6, 1)
+    assert yogurts[WF].unit_price_text() == ""
 
 
 def test_lines_must_make_sense():

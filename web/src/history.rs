@@ -19,7 +19,7 @@ pub struct History {
 
 /// Count days in a way that makes dates easy to subtract.
 fn day_number(date: &str) -> Option<i64> {
-    let mut parts = date.split('-').map(|part| part.parse::<i64>().ok());
+    let mut parts = date.split('-').map(|part| part.parse::<u16>().ok().map(i64::from));
     let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
     // Start years in March, so that the leap day comes last.
     let (year, month) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
@@ -55,9 +55,9 @@ impl History {
 
     /// Say so if a price is well below usual, as in "25% below its usual $3.99".
     pub fn bargain(&self, product: &Product, today: &str) -> Option<String> {
-        let usual = self.usual(product, today)?;
-        let percent = (usual - product.cents) * 100 / usual;
-        (product.cents * 100 <= usual * CHEAP)
-            .then(|| format!("{percent}% below its usual {}", money(usual)))
+        let usual = self.usual(product, today).filter(|usual| *usual > 0)?;
+        let cheap = product.cents.saturating_mul(100) <= usual.saturating_mul(CHEAP);
+        let percent = usual.saturating_sub(product.cents).saturating_mul(100) / usual;
+        cheap.then(|| format!("{percent}% below its usual {}", money(usual)))
     }
 }

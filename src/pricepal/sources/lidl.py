@@ -15,26 +15,27 @@ from pricepal.models import LD, Product, to_cents
 from pricepal.sources.download import WORKERS, Progress, UpdateError, fetch_text, no_progress
 
 SITE = "https://www.lidl.com"
-AISLES = (
-    "alcohol/h10096268",
-    "baby-kids/h10096283",
-    "bakery/h10096086",
-    "cereal-spreads/h10096153",
-    "cheese-dairy-eggs/h10095761",
-    "coffee-tea-cocoa/h10071683",
-    "drinks/h10071022",
-    "fish-seafood/h10071050",
-    "frozen-food-frozen-food/h10071049",
-    "fruit-vegetables/h10071012",
-    "health-beauty/h10096275",
-    "household/h10096287",
-    "meat-poultry/h10095752",
-    "oils-condiments-seasonings/h10096110",
-    "pantry-staples/h10096095",
-    "pet-food/h10071025",
-    "ready-meals/h10071020",
-    "snacks-candy/h10096205",
-)
+# Its aisles, and what PricePal calls them.
+AISLES = {
+    "alcohol/h10096268": "alcohol",
+    "baby-kids/h10096283": "baby",
+    "bakery/h10096086": "bakery",
+    "cereal-spreads/h10096153": "pantry",
+    "cheese-dairy-eggs/h10095761": "dairy",
+    "coffee-tea-cocoa/h10071683": "coffee",
+    "drinks/h10071022": "drinks",
+    "fish-seafood/h10071050": "seafood",
+    "frozen-food-frozen-food/h10071049": "frozen",
+    "fruit-vegetables/h10071012": "produce",
+    "health-beauty/h10096275": "health",
+    "household/h10096287": "home",
+    "meat-poultry/h10095752": "meat",
+    "oils-condiments-seasonings/h10096110": "pantry",
+    "pantry-staples/h10096095": "pantry",
+    "pet-food/h10071025": "pet",
+    "ready-meals/h10071020": "deli",
+    "snacks-candy/h10096205": "snacks",
+}
 
 _PAGE = 48
 _MOST_PAGES = 60
@@ -63,7 +64,7 @@ def _price(raw: dict[str, Any], store: str) -> dict[str, Any]:
     return (prices or {}).get("currentPrice") or {}
 
 
-def _product(raw: dict[str, Any], store: str) -> Product | None:
+def _product(raw: dict[str, Any], aisle: str, store: str) -> Product | None:
     price = _price(raw, store)
     if not price.get("price"):
         return None
@@ -88,6 +89,7 @@ def _product(raw: dict[str, Any], store: str) -> Product | None:
         name=name[:1].upper() + name[1:],
         brand=brand,
         size=size,
+        aisle=aisle,
         cents=cents,
         regular_cents=was if was > cents else None,
         per_lb=not size and rate.endswith("per lb."),
@@ -97,7 +99,7 @@ def _product(raw: dict[str, Any], store: str) -> Product | None:
 def download(store: str = WEBSITE, progress: Progress = no_progress) -> Catalog:
     if not store.isdecimal():
         raise UpdateError(f"{store!r} isn't a Lidl store number, such as 1449.")
-    found: dict[str, dict[str, Any]] = {}
+    found: dict[str, tuple[dict[str, Any], str]] = {}
 
     def read(aisle: str) -> list[dict[str, Any]]:
         """Read an aisle until its pages run out.
@@ -120,9 +122,11 @@ def download(store: str = WEBSITE, progress: Progress = no_progress) -> Catalog:
             ):
                 if not tiles:
                     raise UpdateError(f"Lidl's {aisle.split('/')[0]} aisle came back empty.")
-                found.update({str(tile["productId"]): tile for tile in tiles})
+                found.update({str(tile["productId"]): (tile, AISLES[aisle]) for tile in tiles})
                 progress(done, len(AISLES))
-        products = [product for raw in found.values() if (product := _product(raw, store))]
+        products = [
+            product for raw, aisle in found.values() if (product := _product(raw, aisle, store))
+        ]
     except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError) as error:
         raise UpdateError("The Lidl site has changed format.") from error
     if not products:

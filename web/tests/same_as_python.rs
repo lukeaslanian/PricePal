@@ -1,5 +1,8 @@
 //! Checks that the web app gives the same answers as the terminal app, using the bundled prices.
 
+// A test may panic, because that's how it fails.
+#![allow(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
@@ -11,8 +14,10 @@ use pricepal_web::basket::{Basket, Line};
 use pricepal_web::catalog::Catalog;
 use pricepal_web::history::History;
 use pricepal_web::models::{Product, Store};
-use pricepal_web::search::{Row, SearchIndex, line_up};
+use pricepal_web::search::{Row, SearchIndex, asked_size, line_up};
 use pricepal_web::shopping_list;
+use pricepal_web::sizes::{Amount, parse_size, without_sizes};
+use pricepal_web::words::tokenize;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -21,6 +26,7 @@ type Skus = BTreeMap<Store, String>;
 #[derive(Deserialize)]
 struct Answers {
     products: BTreeMap<Store, Vec<[String; 4]>>,
+    texts: Vec<[String; 7]>,
     searches: Vec<Search>,
     list: String,
     written: String,
@@ -66,7 +72,7 @@ static SHELVES: LazyLock<BTreeMap<Store, SearchIndex>> = LazyLock::new(|| {
     let load = |store: Store| {
         let path = folder.join(format!("{}.json", store.code().to_lowercase()));
         // An early date, so that no sale has ended.
-        let catalog = Catalog::parse(&fs::read(path).ok()?, "2000-01-01").unwrap();
+        let catalog = Catalog::parse(&fs::read_to_string(path).ok()?, "2000-01-01").unwrap();
         Some((store, SearchIndex::new(catalog.products)))
     };
     Store::ALL.into_iter().filter_map(load).collect()
@@ -113,6 +119,33 @@ fn products() {
 }
 
 #[test]
+fn whatever_a_label_or_a_list_says() {
+    let write = |size: Option<Amount>| {
+        size.map_or(String::new(), |(amount, unit)| format!("{amount:?} {}", unit.label()))
+    };
+    let item = |(line, picked): (Line, BTreeMap<Store, String>)| {
+        let picked = picked.iter().map(|(store, sku)| format!("'{}:{sku}'", store.code()));
+        let picked = picked.collect::<Vec<_>>().join(", ");
+        format!("{} x {} [{}] [{picked}]", line.quantity, line.label, line.prefer)
+    };
+    assert!(PYTHON.texts.len() > 20_000);
+    for expected in &PYTHON.texts {
+        let text = &expected[0];
+        let (asked, name) = asked_size(text);
+        let ours = [
+            text.clone(),
+            tokenize(text).join(" "),
+            write(parse_size(text)),
+            write(asked),
+            name,
+            without_sizes(&text.to_lowercase()).into_owned(),
+            shopping_list::parse(text).into_iter().map(item).collect::<Vec<_>>().join(" + "),
+        ];
+        assert_eq!(&ours, expected);
+    }
+}
+
+#[test]
 fn searches() {
     assert!(PYTHON.searches.len() > 60);
     let check = |expected: &Search| {
@@ -148,7 +181,7 @@ fn baskets_and_lists() {
     }
     assert_eq!(basket, python);
     assert_eq!(
-        serde_json::from_str::<Value>(&basket.to_json()).unwrap(),
+        serde_json::from_str::<Value>(&basket.to_json().unwrap()).unwrap(),
         serde_json::from_str::<Value>(&PYTHON.basket).unwrap()
     );
     assert_eq!(shopping_list::write(&basket.lines), PYTHON.written);

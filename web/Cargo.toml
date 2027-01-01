@@ -28,6 +28,21 @@ web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Clipboard",
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 unicode-normalization = "0.1"
 
+# A list, a link or a store's label can say anything, and a panic would leave a blank page. So no
+# unwrapping, and no indexing that might be out of range: what's missing has to be dealt with.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+expect_used = "deny"
+indexing_slicing = "deny"
+panic = "deny"
+string_slice = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+unwrap_used = "deny"
+
 [profile.release]
 codegen-units = 1
 lto = true

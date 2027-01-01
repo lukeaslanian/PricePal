@@ -28,7 +28,8 @@ _LOOSE = {"produce", "meat", "seafood"}  # Whole Foods' labels for things withou
 
 def _name(product: Product) -> str:
     brand = product.brand if product.brand.lower() not in _LOOSE else ""
-    return f"{product.full_name} · {brand}" if brand else product.full_name
+    parts = [product.full_name, brand, "" if product.in_stock else "out of stock"]
+    return " · ".join(part for part in parts if part)
 
 
 class ResultsTable(DataTable):

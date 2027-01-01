@@ -41,8 +41,20 @@ black beans [store brand]
 ```
 
 Sizes are evened out before prices are compared. If one store sells a quart of something and the
-rest sell half a gallon, it counts as two quarts. Brackets say which version to match, and you can
-swap any product for another one by hand.
+rest sell half a gallon, it counts as two quarts. Each store gets the size that costs least for that
+amount, and things in stock come first. Brackets say which version to match, and you can swap any
+product for another one by hand.
+
+Stores describe the same thing in different ways, so both apps work out three things about every
+product:
+
+- **Its size.** They read labels such as "1 1/2 lb", "gallon", "dozen" and "8pk, 12 FZ". The price
+  tells whether "4 Pack, 5.3 oz" is the size of one yogurt or of all four.
+- **Its aisle.** "Ginger" is the root in the produce aisle, not the capsules. If a store doesn't say
+  where something belongs, it goes where similar things are.
+- **What its name means.** Scallions are green onions, but turkey bacon isn't bacon, and hazelnut
+  coffee is a flavor. That's all written down in [words.ini](src/pricepal/words.ini), so it's easy
+  to correct.
 
 ## Terminal app
 
@@ -118,8 +130,8 @@ export KROGER_CLIENT_ID=... KROGER_CLIENT_SECRET=...
 pricepal update ht=20001
 ```
 
-To include it in the daily job, and so in the web app, save the same two values as Actions secrets
-in the repository's settings.
+Kroger's terms don't allow keeping or publishing its prices without permission, so they aren't in
+the daily job or the web app.
 
 ## Web app
 
@@ -173,15 +185,21 @@ uv run ruff check . && uv run ruff format .
 | --- | --- |
 | `src/pricepal/app.py`, `src/pricepal/cli.py` | The terminal app and its commands |
 | `src/pricepal/search.py` | Search, and lining up the same thing across stores |
+| `src/pricepal/sizes.py` | Reading sizes, and how many packages make the same amount |
+| `src/pricepal/words.ini`, `src/pricepal/words.py` | What the words on labels mean |
 | `src/pricepal/basket.py` | Totals, and the best stores for a basket |
 | `src/pricepal/shopping_list.py` | Reading, writing and sharing lists |
 | `src/pricepal/history.py` | Price history |
-| `src/pricepal/sources/` | Downloading prices, with a module for each store |
+| `src/pricepal/sources/` | Downloading prices, with a module for each store, and tidying labels |
 | `src/pricepal/data/` | The prices, updated daily |
 | `web/src/` | The web app, with the same modules in Rust |
 
-The search, totals and lists exist in both languages, so change them together. `cargo test` runs
-both and fails if any price, ranking or total differs. It needs uv to run the Python side.
+The search, totals and lists exist in both languages, so change them together. Both read
+`words.ini`. `cargo test` runs both and fails if any price, ranking or total differs. It needs uv to
+run the Python side.
+
+A panic would leave visitors with a blank page. So `cargo clippy` refuses code in the web app that
+could panic, such as `unwrap()` or an index that might be out of range.
 
 To refresh the prices by hand, run `uv run pricepal update --to src/pricepal/data`.
 

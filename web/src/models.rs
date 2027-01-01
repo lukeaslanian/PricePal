@@ -1,6 +1,11 @@
 //! Products and prices. All money is held as whole cents so totals never drift.
 
-use serde::{Deserialize, Serialize};
+use std::fmt;
+
+use serde::de::Visitor;
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::sizes::{Amount, Unit, parse_size};
 
 /// Every store PricePal knows, in the order they're shown.
 #[derive(
@@ -81,188 +86,87 @@ impl Store {
     }
 }
 
-/// Write cents as dollars, such as `$1,234.50`.
+/// Write cents as dollars for other programs, such as `1234.50`.
+pub fn dollars(cents: i64) -> String {
+    let sign = if cents < 0 { "-" } else { "" };
+    format!("{sign}{}.{:02}", cents.unsigned_abs() / 100, cents.unsigned_abs() % 100)
+}
+
+/// Write cents as dollars for people, such as `$1,234.50`.
 pub fn money(cents: i64) -> String {
     let sign = if cents < 0 { "-" } else { "" };
-    let dollars = (cents.abs() / 100).to_string();
+    let dollars = (cents.unsigned_abs() / 100).to_string();
     let mut grouped = String::new();
-    for (position, digit) in dollars.chars().enumerate() {
-        if position > 0 && (dollars.len() - position).is_multiple_of(3) {
+    for (digit, left) in dollars.chars().zip((0..dollars.len()).rev()) {
+        grouped.push(digit);
+        if left > 0 && left.is_multiple_of(3) {
             grouped.push(',');
         }
-        grouped.push(digit);
     }
-    format!("{sign}${grouped}.{:02}", cents.abs() % 100)
+    format!("{sign}${grouped}.{:02}", cents.unsigned_abs() % 100)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unit {
-    FluidOunce,
-    Ounce,
-    Count,
+/// Where stores shelve things. Coffee and tea to drink right away are with the drinks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Aisle {
+    Produce,
+    Meat,
+    Seafood,
+    Dairy,
+    Deli,
+    Bakery,
+    Frozen,
+    Pantry,
+    Snacks,
+    Coffee,
+    Drinks,
+    Alcohol,
+    Health,
+    Home,
+    Baby,
+    Pet,
 }
 
-impl Unit {
-    fn label(self) -> &'static str {
-        match self {
-            Unit::FluidOunce => "fl oz",
-            Unit::Ounce => "oz",
-            Unit::Count => "ct",
+impl Aisle {
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "produce" => Aisle::Produce,
+            "meat" => Aisle::Meat,
+            "seafood" => Aisle::Seafood,
+            "dairy" => Aisle::Dairy,
+            "deli" => Aisle::Deli,
+            "bakery" => Aisle::Bakery,
+            "frozen" => Aisle::Frozen,
+            "pantry" => Aisle::Pantry,
+            "snacks" => Aisle::Snacks,
+            "coffee" => Aisle::Coffee,
+            "drinks" => Aisle::Drinks,
+            "alcohol" => Aisle::Alcohol,
+            "health" => Aisle::Health,
+            "home" => Aisle::Home,
+            "baby" => Aisle::Baby,
+            "pet" => Aisle::Pet,
+            _ => return None,
+        })
+    }
+}
+
+/// Read an aisle. One that's new to this version of the app is no reason to refuse all the prices.
+fn aisle<'de, D: Deserializer<'de>>(data: D) -> Result<Option<Aisle>, D::Error> {
+    struct Name;
+    impl Visitor<'_> for Name {
+        type Value = Option<Aisle>;
+
+        fn expecting(&self, to: &mut fmt::Formatter) -> fmt::Result {
+            to.write_str("an aisle")
+        }
+
+        fn visit_str<E>(self, name: &str) -> Result<Self::Value, E> {
+            Ok(Aisle::from_name(name))
         }
     }
-}
-
-/// What a unit is measured in, and how much of that it is.
-fn unit(name: &str) -> Option<(Unit, f64)> {
-    Some(match name {
-        "fz" | "floz" => (Unit::FluidOunce, 1.0),
-        "oz" | "ounce" | "ounces" => (Unit::Ounce, 1.0),
-        "lb" | "lbs" | "pound" | "pounds" => (Unit::Ounce, 16.0),
-        "gl" | "gal" | "gallon" | "gallons" => (Unit::FluidOunce, 128.0),
-        "qt" | "quart" | "quarts" => (Unit::FluidOunce, 32.0),
-        "pt" | "pint" | "pints" => (Unit::FluidOunce, 16.0),
-        "ml" => (Unit::FluidOunce, 1.0 / 29.5735),
-        "l" | "lt" | "liter" | "liters" => (Unit::FluidOunce, 33.814),
-        "g" | "gr" | "gram" | "grams" => (Unit::Ounce, 1.0 / 28.3495),
-        "ct" | "count" | "each" => (Unit::Count, 1.0),
-        "doz" | "dozen" => (Unit::Count, 12.0),
-        _ => return None,
-    })
-}
-
-const BIGGEST_CAN: f64 = 20.0; // fl oz
-
-/// Whether a letter or digit would join onto this to make one word.
-pub(crate) fn in_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-/// Split off the word, or part of one, that some text starts with.
-fn split_word(text: &str) -> (&str, &str) {
-    text.split_at(text.find(|c| !in_word(c)).unwrap_or(text.len()))
-}
-
-/// Split off the unit that some text starts with, in lower case: "oz", or "floz" for "Fl. Oz".
-pub(crate) fn split_unit(text: &str) -> (String, &str) {
-    let (word, rest) = split_word(text);
-    if word.eq_ignore_ascii_case("fl") {
-        let (ounces, after) = split_word(skip(skip(rest, '.'), ' '));
-        if ounces.eq_ignore_ascii_case("oz") {
-            return ("floz".to_owned(), after);
-        }
-    }
-    (word.to_ascii_lowercase(), rest)
-}
-
-/// Leave out the first letter if it's this one.
-pub(crate) fn skip(text: &str, first: char) -> &str {
-    text.strip_prefix(first).unwrap_or(text)
-}
-
-/// Split off the digits that some text starts with, and what's after the point: 12, or 1.5.
-pub(crate) fn split_number(text: &str) -> (&str, &str) {
-    let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
-    let whole = digits(text);
-    let parts = text[whole..].strip_prefix('.').map_or(0, digits);
-    text.split_at(if parts > 0 { whole + 1 + parts } else { whole })
-}
-
-/// Find each run of digits in some text: where it starts, the digits, and what follows.
-fn whole_numbers(text: &str) -> impl Iterator<Item = (usize, &str, &str)> {
-    let mut at = 0;
-    std::iter::from_fn(move || {
-        let start = at + text[at..].find(|c: char| c.is_ascii_digit())?;
-        let count = text[start..].bytes().take_while(u8::is_ascii_digit).count();
-        at = start + count;
-        Some((start, &text[start..at], &text[at..]))
-    })
-}
-
-fn starts_word(text: &str, at: usize) -> bool {
-    !text[..at].ends_with(in_word)
-}
-
-/// How many there are, in "4 x 250 ml".
-fn times(name: &str) -> Option<&str> {
-    whole_numbers(name).find_map(|(at, count, rest)| {
-        let size = skip(skip(rest, ' ').strip_prefix(['x', 'X'])?, ' ');
-        let after = size.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
-        let (unit, _) = split_word(skip(after, ' '));
-        let known = ["fl", "oz", "fz", "ml"].iter().any(|known| unit.eq_ignore_ascii_case(known));
-        (known && after.len() < size.len() && starts_word(name, at)).then_some(count)
-    })
-}
-
-/// How many there are, in "Soda 4PK" or "Pack of 4".
-fn multipack(name: &str) -> Option<&str> {
-    let after = whole_numbers(name).find_map(|(at, count, rest)| {
-        let (word, _) = split_word(skip(skip(rest, ' '), '-'));
-        let pack = ["pk", "pack", "packs"].iter().any(|pack| word.eq_ignore_ascii_case(pack));
-        pack.then_some((at, count))
-    });
-    let before = whole_numbers(name).find_map(|(at, count, rest)| {
-        const PACK_OF: &str = "pack of ";
-        let start = at.checked_sub(PACK_OF.len())?;
-        let pack = name.get(start..at)?.eq_ignore_ascii_case(PACK_OF);
-        (pack && starts_word(name, start) && !rest.starts_with(in_word)).then_some((start, count))
-    });
-    after.into_iter().chain(before).min().map(|(_, count)| count)
-}
-
-/// Find the package size in a product name.
-///
-/// "Soda 4PK, 12 fl oz" is four 12 fl oz cans. Returns `None` when there is no size, or when it's
-/// unclear: in "Yogurt 4 Pack, 16 oz" the 16 oz could be one tub or all four.
-pub fn parse_size(name: &str) -> Option<(f64, Unit)> {
-    let mut found = None;
-    let mut rest = name;
-    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
-        let (number, after) = split_number(&rest[start..]);
-        let (word, after) = split_unit(after.strip_prefix([' ', '-']).unwrap_or(after));
-        let Some((unit, each)) = unit(&word) else {
-            // The number may still be the end of one, as the 5 is in "1.2.5 oz".
-            rest = rest[start..].trim_start_matches(|c: char| c.is_ascii_digit());
-            continue;
-        };
-        rest = after;
-        // Only count grams at the end of a phrase, because "20g Protein" is nutrition, not size.
-        let next = skip(after, ' ');
-        let ends_phrase = next.is_empty() || next.starts_with([',', ')']);
-        if ["g", "gr", "gram", "grams"].contains(&word.as_str()) && !ends_phrase {
-            continue;
-        }
-        let size = (number.parse::<f64>().ok()? * each, unit);
-        // "Eggs 12 Count, 12 ct" only says it twice.
-        if found.is_some_and(|found| found != size) {
-            return None;
-        }
-        found = Some(size);
-    }
-    let (mut amount, unit) = found?;
-    if let Some(count) = times(name) {
-        amount *= count.parse::<f64>().ok()?;
-    } else if let Some(count) = multipack(name) {
-        if unit != Unit::FluidOunce || amount > BIGGEST_CAN {
-            return None;
-        }
-        amount *= count.parse::<f64>().ok()?;
-    }
-    (amount > 0.0).then_some((amount, unit))
-}
-
-/// About how many ounces one weighs, for things sold both singly and by the pound.
-pub(crate) fn one_weighs(fruit: &str) -> Option<f64> {
-    Some(match fruit {
-        "lime" => 3.0,
-        "lemon" => 4.0,
-        "avocado" | "banana" | "nectarine" | "peach" | "pepper" | "tomato" => 6.0,
-        "apple" | "pear" | "zucchini" => 7.0,
-        "orange" => 8.0,
-        "onion" | "potato" => 9.0,
-        "cucumber" | "mango" => 11.0,
-        "grapefruit" => 14.0,
-        _ => return None,
-    })
+    data.deserialize_str(Name)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -277,7 +181,10 @@ pub struct Product {
     pub brand: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub size: String,
-    /// For multipacks whose name gives only the size of one can.
+    /// Nothing if the store doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "aisle")]
+    pub aisle: Option<Aisle>,
+    /// For multipacks whose name gives only the size of one can. 0 if it doesn't say how many.
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub pack: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -342,10 +249,10 @@ impl Product {
     }
 
     /// How much one unit of the price buys, or `None` if that isn't known.
-    pub fn amount(&self) -> Option<(f64, Unit)> {
+    pub fn amount(&self) -> Option<Amount> {
         let text = if self.size.is_empty() { &self.name } else { &self.size };
-        let size = if self.per_lb { Some((16.0, Unit::Ounce)) } else { parse_size(text) };
-        size.map(|(amount, unit)| (amount * f64::from(self.pack), unit))
+        let (size, unit) = if self.per_lb { (16.0, Unit::Ounce) } else { parse_size(text)? };
+        (self.pack > 0).then(|| (size * f64::from(self.pack), unit))
     }
 
     pub fn price(&self, prime: bool) -> i64 {

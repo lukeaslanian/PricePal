@@ -11,7 +11,8 @@ from html import unescape
 from typing import Any
 
 from pricepal.catalog import Catalog
-from pricepal.models import MULTIPACK, WF, Product, to_cents
+from pricepal.models import WF, Product, to_cents
+from pricepal.sizes import PACK, measures, parse_size
 from pricepal.sources.download import (
     WORKERS,
     Progress,
@@ -22,6 +23,30 @@ from pricepal.sources.download import (
 )
 
 WF_SITE = "https://www.wholefoodsmarket.com"
+# Its categories, and what PricePal calls them. Drinks start out as coffee, and the ones that
+# are ready to drink are moved later.
+_AISLES = {
+    "baby-child": "baby",
+    "beauty": "health",
+    "beverages": "coffee",
+    "body-care": "health",
+    "breads-rolls-bakery": "bakery",
+    "dairy-eggs": "dairy",
+    "desserts": "bakery",
+    "floral": "home",
+    "frozen-foods": "frozen",
+    "household": "home",
+    "lifestyle": "home",
+    "meat": "meat",
+    "pantry-essentials": "pantry",
+    "pet": "pet",
+    "prepared-foods": "deli",
+    "produce": "produce",
+    "seafood": "seafood",
+    "snacks-chips-salsas-dips": "snacks",
+    "supplements": "health",
+    "wine-beer-spirits": "alcohol",
+}
 
 _PAGE = 60  # The most Whole Foods returns at once.
 # Its usual order changes between requests, so ask for orders that mostly don't.
@@ -45,7 +70,7 @@ def _find_whole_foods(slug: str) -> tuple[str, str]:
     return codes.pop(), unescape(name[1]).strip()
 
 
-def _whole_foods_product(raw: dict[str, Any]) -> Product | None:
+def _whole_foods_product(raw: dict[str, Any], category: str = "") -> Product | None:
     if not raw.get("regularPrice"):  # Gift cards.
         return None
 
@@ -56,12 +81,18 @@ def _whole_foods_product(raw: dict[str, Any]) -> Product | None:
 
     regular = to_cents(str(raw["regularPrice"]))
     sale = cents("salePrice", "saleMultiple")
+    brand = raw.get("brand") or ""
+    # Loose fruit, meat and fish have their aisle for a brand.
+    aisle = _AISLES.get(category) or _AISLES.get(brand.lower(), "")
+    if aisle == "coffee" and _MIXED_DRINK.search(raw["name"]):
+        aisle = "drinks"
     return Product(
         store=WF,
         sku=raw["slug"].rsplit("-", 1)[-1],
         # Some names carry a sales pitch: "Yellow Rice, 8.8 OZ | non GMO, gluten free".
         name=" ".join(raw["name"].split(" | ")[0].split()),
-        brand=raw.get("brand") or "",
+        brand=brand,
+        aisle=aisle,
         cents=sale or regular,
         regular_cents=regular if sale else None,
         prime_cents=cents("incrementalSalePrice", "primeMultiple"),
@@ -70,6 +101,7 @@ def _whole_foods_product(raw: dict[str, Any]) -> Product | None:
     )
 
 
+_MIXED_DRINK = re.compile(r"\b(?:electrolytes?|energy|hydration|lemonade|protein)\b", re.IGNORECASE)
 _DRINK = re.compile(
     r"\b(?:water|soda|seltzer|cola|tonic|sparkling|beer|ale|lager|ipa|pilsner|stout|cider"
     r"|kombucha|juice|lemonade|tea|coffee|milk|drink|spritz)\b",
@@ -82,15 +114,20 @@ _NOT_A_DRINK = re.compile(
     re.IGNORECASE,
 )
 _SAYS_PACK = re.compile(r"\b(?:multipack|pack|duo)\b", re.IGNORECASE)
-_COUNT = re.compile(rf"{MULTIPACK.pattern}|\b(\d+) ?-?(?:ct|count)\b", re.IGNORECASE)
+
+
+def _count(text: str) -> int:
+    """How many the text says there are, or 0 if it doesn't say."""
+    found = (int(each.amount) for each in measures(text.lower()) if each.unit in (PACK, "ct"))
+    return next(found, 0)
 
 
 def _may_be_multipack(product: Product) -> bool:
     """Spot drinks like "Sparkling Water, 12 FZ" at $5.49, which is the price of twelve cans."""
-    size = product.amount
+    size = parse_size(_SAYS_PACK.sub(" ", product.name))
     if not size or size[1] != "fl oz" or size[0] > 17:
         return False
-    if MULTIPACK.search(product.name) or _NOT_A_DRINK.search(product.name):
+    if _count(product.name) or _NOT_A_DRINK.search(product.name):
         return False
     pricey = (product.regular_cents or product.cents) >= 450 and _DRINK.search(product.name)
     return bool(pricey or _SAYS_PACK.search(product.name))
@@ -109,8 +146,8 @@ def _pack_count(slug: str, sku: str) -> int:
     for field in ("dimensionValue", "name", "veryShortName"):
         pattern = rf'"{field}":"([^"]*)","asin":"{re.escape(sku)}"'
         for text in re.findall(pattern, page, re.IGNORECASE):
-            if found := _COUNT.search(text):
-                return max(1, int(found[1] or found[2] or found[3]))
+            if count := _count(text):
+                return count
     return 1
 
 
@@ -125,6 +162,7 @@ def download(
     """
     store_id, name = _find_whole_foods(slug)
     found: dict[str, dict[str, Any]] = {}
+    categories: dict[str, str] = {}
 
     def page(category: str, offset: int, order: str) -> dict[str, Any]:
         return fetch_json(
@@ -140,6 +178,7 @@ def download(
             for result in pool.map(lambda at, order=order: page(category, at, order), offsets):
                 for raw in result["results"]:
                     found[raw["slug"]] = raw
+                    categories.setdefault(raw["slug"], category)
                     seen.add(raw["slug"])
                 progress(min(len(found), total), total)
             yield len(seen)
@@ -160,7 +199,7 @@ def download(
         products = []
         unclear: list[tuple[Product, str]] = []
         for raw in found.values():
-            product = _whole_foods_product(raw)
+            product = _whole_foods_product(raw, categories[raw["slug"]])
             if product and _may_be_multipack(product):
                 unclear.append((product, raw["slug"]))
             elif product:

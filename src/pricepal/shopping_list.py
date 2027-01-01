@@ -23,8 +23,6 @@ _PICKED = re.compile(r"\{([^}]*)\}\s*$")
 _PREFER = re.compile(r"\[([^\]]*)\]\s*$")
 _TIMES_AFTER = re.compile(r"\s+[x×]\s?(\d{1,3})$", re.IGNORECASE)
 _TIMES_BEFORE = re.compile(r"^(\d{1,3})(?:\s?[x×]\s+|\s+)(.+)$", re.IGNORECASE)
-_EGGS = re.compile(r"\beggs?$", re.IGNORECASE)
-_DOZEN = re.compile(r"^(?:(?:a|one|1) )?dozen (?=.*\beggs?$)", re.IGNORECASE)
 
 _NONE = "-"  # In place of a product number, when a store was left out by hand.
 
@@ -50,9 +48,6 @@ def _parse_item(text: str) -> tuple[Line, dict[str, str]] | None:
         text, quantity = text[: found.start()].strip(), int(found[1])
     elif (found := _TIMES_BEFORE.search(text)) and not asked_size(text)[0]:
         text, quantity = found[2].strip(), int(found[1])
-        if _EGGS.search(text) and quantity >= 6:  # "12 eggs" is one carton.
-            quantity = (quantity + 11) // 12
-    text = _DOZEN.sub("", text)
     if not text:
         return None
     return Line(text, {}, max(1, quantity), prefer), picked

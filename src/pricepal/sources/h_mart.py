@@ -12,28 +12,39 @@ from pricepal.models import HM, Product, to_cents
 from pricepal.sources.download import Progress, UpdateError, fetch_json, no_progress
 
 API = "https://www.hmart.com/api/catalog_system/pub"
-# Everything but gifts, books, music and regional promotions, which repeat other products.
+# Its aisles, and the shelves in them that hold something else. Gifts, books, music and regional
+# promotions are left out, because they repeat other products.
 AISLES = {
-    "Baby & Kids",
-    "Beverage & Coffee & Tea & Honey",
-    "Dairy & Egg",
-    "Flour & Baking",
-    "Household & Home",
-    "Instant & Quick Food",
-    "Kimchi & SideDish & Deli",
-    "Meat",
-    "Oil & Seasoning & Canned Food",
-    "Paste & Marinade & Sauce",
-    "Produce",
-    "Ramen & Noodle",
-    "Rice & Grain",
-    "Seafood",
-    "Seaweed & Dried Produce",
-    "Snacks & Candy & Nuts",
+    "Baby & Kids": "baby",
+    "Baby & Kids/Baby & Kids Food": "snacks",
+    "Beverage & Coffee & Tea & Honey": "drinks",
+    "Beverage & Coffee & Tea & Honey/Coffee": "coffee",
+    "Beverage & Coffee & Tea & Honey/Honey": "pantry",
+    "Beverage & Coffee & Tea & Honey/Soy Milk & Packaged Milk": "dairy",
+    "Beverage & Coffee & Tea & Honey/Tea": "coffee",
+    "Dairy & Egg": "dairy",
+    "Flour & Baking": "pantry",
+    "Household & Home": "home",
+    "Instant & Quick Food": "deli",
+    "Instant & Quick Food/Tteokbokki & Dumpling & Katsu": "frozen",
+    "Kimchi & SideDish & Deli": "deli",
+    "Kimchi & SideDish & Deli/Ham & Sausage": "meat",
+    "Meat": "meat",
+    "Oil & Seasoning & Canned Food": "pantry",
+    "Paste & Marinade & Sauce": "pantry",
+    "Produce": "produce",
+    "Ramen & Noodle": "pantry",
+    "Rice & Grain": "pantry",
+    "Seafood": "seafood",
+    "Seaweed & Dried Produce": "pantry",
+    "Snacks & Candy & Nuts": "snacks",
+    "Snacks & Candy & Nuts/Bread & Dessert": "bakery",
+    "Snacks & Candy & Nuts/Ice Cream": "frozen",
 }
 
 _PAGE = 50
 _DEEPEST = 2500  # The shop won't list further into one aisle than this.
+_FEWEST_AISLES = 8
 
 
 # Names end with a size in both systems, then often a count: "Ramen 4.23 Oz (120g) 5 Packs".
@@ -60,6 +71,12 @@ def _split_name(text: str) -> tuple[str, str, int]:
     return name, size, max(1, pack)
 
 
+def _aisle(raw: dict[str, Any]) -> str:
+    # The shelf comes before the aisle it's in: "/Produce/Fruit/", then "/Produce/".
+    shelves = (shelf.strip("/") for shelf in raw.get("categories") or [])
+    return next((AISLES[shelf] for shelf in shelves if shelf in AISLES), "")
+
+
 def _product(raw: dict[str, Any]) -> Product | None:
     item = raw["items"][0]
     offer = item["sellers"][0]["commertialOffer"]
@@ -73,6 +90,7 @@ def _product(raw: dict[str, Any]) -> Product | None:
         name=name,
         brand=raw.get("brand") or "",
         size=size,
+        aisle=_aisle(raw),
         pack=pack,
         cents=cents,
         regular_cents=regular if regular > cents else None,
@@ -104,7 +122,7 @@ def download(location: str = "", progress: Progress = no_progress) -> Catalog:
                 progress(done, len(aisles))
     except (ArithmeticError, IndexError, KeyError, TypeError) as error:
         raise UpdateError("The H Mart shop has changed format.") from error
-    if len(aisles) < len(AISLES) / 2 or not found:
+    if len(aisles) < _FEWEST_AISLES or not found:
         raise UpdateError("The H Mart shop's aisles have changed.")
     products = sorted(found.values(), key=lambda product: (product.name, product.sku))
     return Catalog(HM, "online", "online shop", date.today().isoformat(), products)

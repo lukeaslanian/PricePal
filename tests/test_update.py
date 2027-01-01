@@ -88,7 +88,7 @@ def test_trader_joes(site):
     ]
     site[f"{trader_joes.TJ_DATA}/items.json"] = {
         "items": {
-            "1": {"title": "Organic  Kale", "size": "10 Oz"},
+            "1": {"title": "Organic  Kale", "size": "10 Oz", "imageUrl": "/products/M20702/1"},
             "2": {"title": "Placeholder", "size": None},
         }
     }
@@ -99,8 +99,10 @@ def test_trader_joes(site):
     catalog = trader_joes.download("621")
     assert (catalog.title, catalog.as_of) == ("Trader Joe's, Union Market", "2030-01-02")
     assert catalog.products == [
-        Product(TJ, "Organic Kale", 229, sku="1", size="10 Oz", in_stock=False)
+        Product(TJ, "Organic Kale", 229, sku="1", size="10 Oz", aisle="produce", in_stock=False)
     ]
+    assert trader_joes._aisle("/content/products/m20803/5.png") == "seafood"
+    assert trader_joes._aisle("/content/products/m99999/5.png") == ""
     with pytest.raises(UpdateError, match="no Trader Joe's 9"):
         trader_joes.download("9")
 
@@ -156,19 +158,22 @@ def test_whole_foods_prices(site):
     imitate_whole_foods(
         site,
         [
-            raw | {"regularPrice": 2.69, "saleEndDate": "2030-01-05T23:59:59Z"} | sale,
+            raw
+            | {"regularPrice": 2.69, "saleEndDate": "2030-01-05T23:59:59Z", "category": "produce"}
+            | sale,
             {"slug": "beef-b02", "name": "Beef", "brand": "MEAT", "regularPrice": 8, "uom": "lb"},
             {"slug": "gift-b03", "name": "Gift Card", "brand": "Cards"},
         ],
     )
     beef, chips = whole_foods.download("hstreet").products
-    assert beef == Product(WF, "Beef", 800, sku="b02", brand="MEAT", per_lb=True)
+    assert beef == Product(WF, "Beef", 800, sku="b02", brand="MEAT", aisle="meat", per_lb=True)
     assert chips == Product(
         WF,
         "Chips, 14 OZ",
         250,
         sku="b01",
         brand="365",
+        aisle="produce",
         regular_cents=269,
         prime_cents=225,
         sale_ends="2030-01-05",
@@ -268,7 +273,14 @@ def test_lidl(site):
     site[lidl.SITE] = lambda url: pages[url[url.index("?") :]].encode()
     products = {product.sku: product for product in lidl.download().products}
     assert products["11"] == Product(
-        LD, "Whole milk", 197, sku="11", brand="Milbona", size="64 fl.oz", regular_cents=209
+        LD,
+        "Whole milk",
+        197,
+        sku="11",
+        brand="Milbona",
+        size="64 fl.oz",
+        aisle="snacks",  # It's in every aisle here, and the last one counts.
+        regular_cents=209,
     )
     assert products["12"].per_lb
     assert products["13"].amount == (12, "ct")
@@ -306,6 +318,7 @@ def test_h_mart(site):
             "productId": str(number),
             "productName": f"Kimchi {number} 16 Oz (453g)",
             "brand": "Jongga",
+            "categories": ["/Kimchi & SideDish & Deli/Kimchi/", "/Kimchi & SideDish & Deli/"],
             "items": [{"sellers": [{"commertialOffer": offer}]}],
         }
 
@@ -321,6 +334,7 @@ def test_h_mart(site):
             sku="1",
             brand="Jongga",
             size="16 oz",
+            aisle="deli",
             regular_cents=599,
             in_stock=False,
         )
@@ -344,6 +358,7 @@ def test_wegmans(site):
         "webProductDescription": "Whole Milk",
         "consumerBrandName": "Wegmans",
         "packSize": "0.5 gallon",
+        "category": [{"name": "Milk", "level": 2}, {"name": "Dairy", "level": 1}],
         "price_inStore": {"amount": 3.99},
         "price_inStoreLoyalty": {"amount": 3.5},
     }
@@ -352,6 +367,7 @@ def test_wegmans(site):
         "productName": "Pork Tenderloin",
         "webProductDescription": "Pork Tenderloin",
         "isSoldByWeight": True,
+        "category": [],
         "price_inStore": {"amount": 8.09, "unitPrice": "$5.99/lb."},
         "price_inStoreLoyalty": {},
     }
@@ -367,9 +383,10 @@ def test_wegmans(site):
         sku="1",
         brand="Wegmans",
         size="0.5 gallon",
+        aisle="dairy",
         regular_cents=399,
     )
-    assert (found_pork.price_text(), found_pork.size) == ("$5.99/lb", "")
+    assert (found_pork.price_text(), found_pork.size, found_pork.aisle) == ("$5.99/lb", "", "")
     assert [p.sku for p in wegmans.download("143", known=["2"]).products] == ["2"]
     with pytest.raises(UpdateError, match="no Wegmans 9"):
         wegmans.download("9")

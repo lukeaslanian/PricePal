@@ -10,6 +10,42 @@ from pricepal.sources.download import Progress, UpdateError, fetch_json, no_prog
 
 TJ_DATA = "https://raw.githubusercontent.com/spencerrego/tjsprices-data/HEAD"
 
+# Product pictures are filed by aisle, such as /products/m20701/ for fruit.
+_PICTURE = re.compile(r"/products/(m\d+)/", re.IGNORECASE)
+_AISLES = {
+    "m201": "bakery",
+    "m202": "dairy",
+    "m203": "dairy",
+    "m204": "pantry",
+    "m20404": "deli",  # Dips
+    "m205": "deli",
+    "m206": "frozen",
+    "m207": "produce",
+    "m208": "meat",
+    "m20803": "seafood",
+    "m20804": "deli",  # Tofu
+    "m209": "pantry",
+    "m210": "snacks",
+    "m301": "drinks",
+    "m302": "drinks",
+    "m303": "dairy",  # Milk that isn't dairy
+    "m304": "coffee",
+    "m305": "drinks",
+    "m306": "alcohol",
+    "m4": "home",  # Flowers
+    "m501": "home",
+    "m502": "health",
+    "m503": "pet",
+    "m504": "health",
+}
+
+
+def _aisle(picture: str) -> str:
+    found = _PICTURE.search(picture)
+    code = found[1].lower() if found else ""
+    starts = (code[:end] for end in range(len(code), 0, -1))
+    return next((_AISLES[start] for start in starts if start in _AISLES), "")
+
 
 def stores() -> dict[str, tuple[str, str]]:
     """Return every store's name and address by its code."""
@@ -35,6 +71,7 @@ def download(code: str, progress: Progress = no_progress) -> Catalog:
                 sku=sku,
                 name=" ".join(names["items"][sku]["title"].split()),
                 size=names["items"][sku]["size"] or "",
+                aisle=_aisle(names["items"][sku].get("imageUrl") or ""),
                 cents=to_cents(str(price)),
                 in_stock=bool(in_stock),
             )

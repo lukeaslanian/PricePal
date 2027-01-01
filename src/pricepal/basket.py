@@ -7,19 +7,12 @@ import json
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 
-from pricepal.models import ONE_WEIGHS, STORE_NAMES, TJ, WF, Product
-from pricepal.search import SearchIndex, asked_size, line_up, tokenize
-
-
-def _size(product: Product) -> tuple[float, str] | None:
-    size = product.amount
-    if size == (1, "ct"):
-        words = tokenize(product.name)
-        if words and words[-1] in ONE_WEIGHS:
-            return float(ONE_WEIGHS[words[-1]]), "oz"
-    return size
+from pricepal.models import STORE_NAMES, TJ, WF, Product
+from pricepal.search import SearchIndex, asked_size, comparable, line_up
+from pricepal.sizes import Amount, packs_for, usual_amount
 
 
 @dataclass(frozen=True)
@@ -38,28 +31,24 @@ class Line:
         if self.quantity < 1:
             raise ValueError("quantity must be at least 1")
 
-    def _wanted(self) -> tuple[float, str] | None:
-        """How much of it to buy: what the label says, or else a typical package.
+    @cached_property
+    def _wanted(self) -> Amount | None:
+        """How much of it to buy: what the label says, or else the size that suits every store.
 
-        The typical package is the middle one of those matched, in the commonest unit.
+        That way a store isn't dearer just because it only sells avocados in fours.
         """
         if asked := asked_size(self.label)[0]:
             return asked
-        sizes = [_size(self.products[s]) for s in STORE_NAMES if s in self.products]
-        known = [size for size in sizes if size]
-        if not known:
-            return None
-        units = [unit for _, unit in known]
-        unit = max(units, key=units.count)  # The first of equally common ones.
-        amounts = sorted(amount for amount, each in known if each == unit)
-        return amounts[(len(amounts) - 1) // 2], unit
+        return usual_amount(
+            [comparable(self.products[s]) for s in STORE_NAMES if s in self.products]
+        )
 
     def packs(self, store: str) -> int:
         """How many packages make up about the same amount as at the other stores."""
-        wanted, size = self._wanted(), _size(self.products[store])
+        wanted, size = self._wanted, comparable(self.products[store])
         if not wanted or not size or wanted[1] != size[1]:
             return 1
-        return max(1, int(wanted[0] / size[0] + 0.5))
+        return packs_for(wanted[0], size[0])
 
     def total(self, store: str, prime: bool = False) -> int | None:
         product = self.products.get(store)
@@ -85,8 +74,8 @@ class Plan:
 @dataclass(frozen=True)
 class Advice:
     singles: list[Plan]  # Every store on its own, best first.
-    pair: Plan | None  # The best two stores, if both are worth visiting at all.
-    trio: Plan | None
+    pair: Plan | None  # The best two stores, if the list costs less there than at any one.
+    trio: Plan | None  # The same for three.
     best: Plan | None  # The one to follow, counting each extra stop as a cost.
 
 
@@ -109,8 +98,15 @@ class Basket:
         how many cents an extra stop has to save to be worth making.
         """
 
+        def order(plan: Plan) -> tuple[int, int]:
+            return plan.missing, plan.cents
+
         def rank(plans: list[Plan | None]) -> list[Plan]:
-            return sorted((p for p in plans if p), key=lambda plan: (plan.missing, plan.cents))
+            return sorted((p for p in plans if p), key=order)
+
+        def better(plans: list[Plan], fewer: Plan | None) -> Plan | None:
+            """The best of some plans, if it beats one with fewer stops."""
+            return next((p for p in plans[:1] if not fewer or order(p) < order(fewer)), None)
 
         n = len(stores)
         singles = rank([self.plan((a,), prime) for a in stores])
@@ -125,13 +121,15 @@ class Basket:
                 for c in range(b + 1, n)
             ]
         )
-        tops = [plans[0] for plans in (singles, pairs, trios) if plans]
+        single = better(singles, None)
+        pair = better(pairs, single)
+        trio = better(trios, pair or single)
         best = min(
-            tops,
+            (plan for plan in (single, pair, trio) if plan),
             key=lambda plan: (plan.missing, plan.cents + trip * (len(plan.stores) - 1)),
             default=None,
         )
-        return Advice(singles, pairs[0] if pairs else None, trios[0] if trios else None, best)
+        return Advice(singles, pair, trio, best)
 
     def refresh(self, indexes: dict[str, SearchIndex]) -> list[tuple[Product, Product | None]]:
         """Swap in current prices, and match again whatever a store no longer lists.

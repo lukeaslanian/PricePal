@@ -32,6 +32,44 @@ _PER_ITEM = 12
 _SITEMAP = re.compile(r"<loc>([^<]+/sitemap-\d+\.xml)</loc>")
 _PER_LB = re.compile(r"\$([\d.]+)/lb")
 _PRODUCT = re.compile(r"/shop/product/(\d+)-([^<]+)</loc>")
+# Its departments, and the shelves in them that hold something else.
+_AISLES = {
+    "Bakery": "bakery",
+    "Cheese": "dairy",
+    "Cheese/Feta, Olives and Antipasti/Olives, Pesto, & Mediterranean Add Ons": "deli",
+    "Dairy": "dairy",
+    "Dairy/Biscuits & Pie Crusts/Yeast": "pantry",
+    "Dairy/Dressings & Condiments": "pantry",
+    "Dairy/Hot Dogs & Cold Cuts": "meat",
+    "Dairy/Milk, Juice and Refrigerated Beverage/Juice": "drinks",
+    "Dairy/Milk, Juice and Refrigerated Beverage/Kombucha & Wellness Shots": "drinks",
+    "Dairy/Milk, Juice and Refrigerated Beverage/Tea & Lemonades": "drinks",
+    "Dairy/Pickles & Fermented Foods": "deli",
+    "Dairy/Plant Based Protein": "deli",
+    "Dairy/Refrigerated Bars": "snacks",
+    "Dairy/Refrigerated Pasta & Entrees": "deli",
+    "Frozen": "frozen",
+    "Grocery": "pantry",
+    "Grocery/Beverages": "drinks",
+    "Grocery/Beverages/Coffee & Creamers": "coffee",
+    "Grocery/Beverages/Tea": "coffee",
+    "Grocery/Candy": "snacks",
+    "Grocery/Chips & Snack Foods": "snacks",
+    "Grocery/Pet": "pet",
+    "Grocery/Protein & Snack Bars": "snacks",
+    "Meat": "meat",
+    "More Departments": "home",
+    "More Departments/Baby & Toddler": "baby",
+    "More Departments/Bulk Foods": "snacks",
+    "More Departments/Deli": "deli",
+    "More Departments/Health and Wellness": "health",
+    "More Departments/Personal Care and Makeup": "health",
+    "Prepared Foods": "deli",
+    "Produce & Floral": "produce",
+    "Produce & Floral/Juice & Ciders": "drinks",
+    "Seafood": "seafood",
+    "Wine, Beer & Spirits": "alcohol",
+}
 
 
 def _everyday_items() -> list[str]:
@@ -43,6 +81,14 @@ def _everyday_items() -> list[str]:
         [Product(WG, slug.replace("-", " "), 0, sku=sku) for sku, slug in sorted(names.items())]
     )
     return sorted({p.sku for term in EVERYDAY for p in index.search(term, limit=_PER_ITEM)})
+
+
+def _aisle(raw: dict[str, Any]) -> str:
+    """Find the closest shelf that's known, such as Grocery/Beverages/Tea or else Grocery."""
+    shelves = sorted(raw.get("category") or [], key=lambda shelf: shelf["level"])
+    names = [shelf["name"] for shelf in shelves]
+    paths = ("/".join(names[:end]) for end in range(len(names), 0, -1))
+    return next((_AISLES[path] for path in paths if path in _AISLES), "")
 
 
 def _product(raw: dict[str, Any]) -> Product | None:
@@ -70,6 +116,7 @@ def _product(raw: dict[str, Any]) -> Product | None:
         name=f"Organic {name}" if organic and "organic" not in name.lower() else name,
         brand=raw.get("consumerBrandName") or "",
         size="" if by_weight else raw.get("packSize") or "",
+        aisle=_aisle(raw),
         cents=member if on_sale else regular,
         regular_cents=regular if on_sale else None,
         per_lb=by_weight,

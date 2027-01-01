@@ -4,7 +4,7 @@
 use qrcodegen::{QrCode, QrCodeEcc};
 
 use crate::basket::Basket;
-use crate::search::tokenize;
+use crate::words::{fold, split, stem};
 
 /// The widths of the bars and spaces for each value in Code 128, starting with a bar.
 #[rustfmt::skip]
@@ -28,14 +28,14 @@ const STOP: &str = "2331112";
 /// Draw text as a Code 128 barcode. Returns the bars, as (position, width), and the full width.
 pub fn barcode(text: &str) -> (Vec<(u32, u32)>, u32) {
     let values: Vec<usize> =
-        text.bytes().map(|byte| usize::from(byte.clamp(32, 126)) - 32).collect();
-    let check = values.iter().enumerate().map(|(at, value)| (at + 1) * value).sum::<usize>();
-    let symbols = [START].into_iter().chain(values).chain([(START + check) % 103]);
-    let widths = symbols.map(|value| PATTERNS[value]).chain([STOP]).flat_map(str::bytes);
+        text.bytes().map(|byte| usize::from(byte.clamp(b' ', b'~') - b' ')).collect();
+    let check = (1..).zip(&values).fold(START, |sum, (at, value)| (sum + at % 103 * value) % 103);
+    let symbols = [START].into_iter().chain(values).chain([check]);
+    let patterns = symbols.filter_map(|value| PATTERNS.get(value).copied()).chain([STOP]);
+    let widths = patterns.flat_map(str::chars).filter_map(|digit| digit.to_digit(10));
     let (mut bars, mut at) = (Vec::new(), 0);
-    for (number, digit) in widths.enumerate() {
-        let width = u32::from(digit - b'0');
-        if number % 2 == 0 {
+    for (width, is_bar) in widths.zip([true, false].into_iter().cycle()) {
+        if is_bar {
             bars.push((at, width));
         }
         at += width;
@@ -128,8 +128,9 @@ pub fn secret(basket: &Basket, saved: i64) -> String {
     if basket.lines.is_empty() {
         return "FEED ME A LIST".to_owned();
     }
-    let foods: Vec<Vec<String>> = basket.lines.iter().map(|line| tokenize(&line.label)).collect();
-    let has = |food: &&str| foods.iter().flatten().any(|word| word == food);
+    let labels: Vec<_> = basket.lines.iter().map(|line| fold(&line.label)).collect();
+    let foods: Vec<_> = labels.iter().flat_map(|label| split(label)).collect();
+    let has = |food: &&str| foods.iter().any(|word| word.text == stem(food));
     let mut messages: Vec<String> = PAIRINGS
         .iter()
         .filter(|(together, _)| together.iter().all(&has))
@@ -139,10 +140,12 @@ pub fn secret(basket: &Basket, saved: i64) -> String {
     if saved >= 100 {
         messages.push(format!("${} FOR ICE CREAM", saved / 100));
     }
-    let items: usize = basket.lines.iter().map(|line| line.quantity as usize).sum();
+    let items = basket.lines.iter().fold(0, |sum: u32, line| sum.saturating_add(line.quantity));
     if messages.is_empty() {
         let things = if items == 1 { "THING" } else { "THINGS" };
         messages.push(format!("{items} {things}, 0 REGRETS"));
     }
-    messages.swap_remove(items % messages.len())
+    let many = u32::try_from(messages.len()).unwrap_or(u32::MAX);
+    let chosen = items.checked_rem(many).and_then(|at| messages.into_iter().nth(at as usize));
+    chosen.unwrap_or_default()
 }

@@ -35,7 +35,7 @@ impl Shelf {
         let catalog = Catalog::parse(&prices, &browser::today());
         let Catalog { location, as_of, products, .. } =
             catalog.map_err(|error| error.to_string())?;
-        let history = serde_json::from_slice(&history).unwrap_or_default();
+        let history = serde_json::from_str(&history).unwrap_or_default();
         Ok(Self { location, as_of, index: SearchIndex::new(products), history })
     }
 
@@ -80,9 +80,9 @@ impl Shelves {
     /// Products to choose from for a line at one store, most like what the other stores have.
     pub fn choices(&self, line: &Line, store: Store) -> Vec<Product> {
         const MOST: usize = 8;
-        let like = line.products.iter().find(|(other, _)| **other != store);
-        let index = &self.0[&store].index;
-        index.search(&line.label, like.map(|(_, product)| product), MOST, &line.prefer)
+        let Some(shelf) = self.0.get(&store) else { return Vec::new() };
+        let like = line.products.values().find(|product| product.store != store);
+        shelf.index.search(&line.label, like, MOST, &line.prefer)
     }
 }
 
@@ -149,16 +149,7 @@ impl State {
             let shown = known.iter().filter(|store| !hidden.read().contains(store));
             shown.copied().collect::<Vec<_>>()
         });
-        let advice = Memo::new(move |_| {
-            let Advice { singles, pair, trio } = basket.read().advice(&stores.read(), prime.get());
-            // Another stop has to be worth it: a lower total, or more of the list.
-            let rank = |plan: &Plan| (plan.missing, plan.cents);
-            let beats =
-                |plan: &Plan, best: Option<&Plan>| best.is_none_or(|best| rank(plan) < rank(best));
-            let pair = pair.filter(|pair| beats(pair, singles.first()));
-            let trio = trio.filter(|trio| beats(trio, pair.as_ref().or(singles.first())));
-            Advice { singles, pair, trio }
-        });
+        let advice = Memo::new(move |_| basket.read().advice(&stores.read(), prime.get()));
         let plan = Memo::new(move |_| {
             let Advice { mut singles, pair, trio } = advice.get();
             let wanted = match trip.get() {
@@ -229,7 +220,8 @@ impl State {
             browser::write(key, &serde_json::to_string(value).unwrap_or_default());
         }
         Effect::new(move || {
-            if !browser::write(BASKET_KEY, &self.basket.read().to_json()) {
+            let saved = self.basket.read().to_json();
+            if !saved.is_ok_and(|saved| browser::write(BASKET_KEY, &saved)) {
                 self.tell("This browser won't save your list for next time.");
             }
         });
@@ -381,7 +373,7 @@ impl State {
     pub fn add_list(&self, text: &str) {
         let before = self.basket.read_untracked().lines.len();
         self.change_basket(|basket| self.write_in(basket, &mut Vec::new(), text));
-        let added = self.basket.read_untracked().lines.len() - before;
+        let added = self.basket.read_untracked().lines.len().saturating_sub(before);
         self.search(String::new());
         self.tell_change(format!("Added {}", things(added)));
     }

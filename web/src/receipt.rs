@@ -149,8 +149,10 @@ fn compare(state: State, plan: &Plan) -> Vec<String> {
         ([_, _, ..], [first, ..]) => Some((first, " alone")),
         _ => None,
     };
-    if let Some((other, alone)) = other {
-        let name = other.stores[0].name();
+    if let Some((other, alone)) = other
+        && let [name] = other.stores[..]
+    {
+        let name = name.name();
         let (more, fewer) = (other.missing > plan.missing, other.missing < plan.missing);
         if more && plan.stores.len() > 1 {
             let found = things(other.missing - plan.missing);
@@ -207,7 +209,7 @@ fn Stops(state: State, trip: Trip) -> impl IntoView {
 #[component]
 fn EachStore(state: State) -> impl IntoView {
     let row = move |plan: Plan, most: i64, first: bool| {
-        let store = plan.stores[0];
+        let store = *plan.stores.first()?;
         let trip = if first { Trip::Cheapest } else { Trip::At(store) };
         let share = format!("--share: {}", 100 * plan.cents / most.max(1));
         let missing = (plan.missing > 0).then(|| match missing_label(state, &plan) {
@@ -218,7 +220,7 @@ fn EachStore(state: State) -> impl IntoView {
         let notes: Vec<_> = prime.map(str::to_owned).into_iter().chain(missing).collect();
         let total = money(plan.cents);
         let chosen = move || state.plan.read().as_ref() == Some(&plan);
-        view! {
+        Some(view! {
             <li>
                 <button
                     type="button"
@@ -231,13 +233,13 @@ fn EachStore(state: State) -> impl IntoView {
                     <span>{total}</span>
                 </button>
             </li>
-        }
+        })
     };
     let rows = move || {
         let singles = state.advice.get().singles;
         let most = singles.iter().map(|plan| plan.cents).max().unwrap_or_default();
         let rows = singles.into_iter().enumerate();
-        rows.map(|(place, plan)| row(plan, most, place == 0)).collect_view()
+        rows.filter_map(|(place, plan)| row(plan, most, place == 0)).collect_view()
     };
     view! {
         <h4>"Each store's total"</h4>
@@ -335,10 +337,14 @@ fn Lines(state: State) -> impl IntoView {
 }
 
 /// How many of a product to buy, and its name: "2 × Whole milk, 64 fl oz".
-fn times(line: &Line, store: Store) -> String {
-    let packs = line.packs(store) * i64::from(line.quantity);
-    let name = line.products[&store].full_name();
-    if packs > 1 { format!("{packs} × {name}") } else { name }
+fn times(line: &Line, store: Store) -> Option<String> {
+    let packs = line.packs(store).saturating_mul(i64::from(line.quantity));
+    let product = line.products.get(&store)?;
+    let mut name = product.full_name();
+    if !product.in_stock {
+        name += " (out of stock)";
+    }
+    Some(if packs > 1 { format!("{packs} × {name}") } else { name })
 }
 
 #[component]
@@ -367,7 +373,7 @@ fn ReceiptLine(state: State, index: usize) -> impl IntoView {
             let nowhere = line.products.is_empty();
             return nowhere.then(|| "No store has this. Try other words.".into_any());
         };
-        let bargain = state.shelves.read_value().bargain(&line.products[&store]);
+        let bargain = state.shelves.read_value().bargain(line.products.get(&store)?);
         let name = times(&line, store);
         Some(view! { {name} {bargain.map(|note| view! { <em>{note}</em> })} }.into_any())
     };
@@ -433,7 +439,7 @@ fn Details(state: State, index: usize, line: Memo<Line>) -> impl IntoView {
                         type="button"
                         aria-label="Fewer"
                         disabled=move || quantity.get() == 1
-                        on:click=move |_| set_quantity(quantity.get_untracked() - 1)
+                        on:click=move |_| set_quantity(quantity.get_untracked().saturating_sub(1))
                     >
                         "−"
                     </button>
