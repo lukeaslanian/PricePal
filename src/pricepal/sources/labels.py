@@ -66,6 +66,7 @@ _SEVERAL = re.compile(
     r"\bmulti[ -]?packs?\b|\bbundle\b|(?<=\bramen )multi\b|\bmulti(?:$| \()", re.IGNORECASE
 )
 _HOLDERS = re.compile(r"\b(?:bag|bottle|bowl|container|cup|jar)s?\b", re.IGNORECASE)
+_ROLLS = re.compile(r"(\d+) (?:count|rolls?) \d+ sheets?(?=, \d+ ct$)", re.IGNORECASE)
 _BAGGED = re.compile(r"\b(?:bag|bagged|bunch|clamshell|tray)\b", re.IGNORECASE)
 _CANS = re.compile(r"\d ?-?(?:pk|packs?|cans|bottles|pcs)\b|\bpack of \d", re.IGNORECASE)
 
@@ -151,6 +152,8 @@ def _is_inside(product: Product) -> bool:
 
 def _split(product: Product) -> Product:
     """Move the size at the end of a name to its own field."""
+    # "Bath Tissue 4 Roll 320 Sheet, 320 CT" says the sheets twice.
+    product = replace(product, name=_ROLLS.sub(r"\1 Count", product.name))
     found = [each for each in _at_end(product.name) if each.unit != PACK]
     # "Coffee Pods 10 Count, 3.9 oz" has a size and a count, and "Soymilk 0.5 gal (1.89 L)" two
     # sizes that say the same.
@@ -159,16 +162,19 @@ def _split(product: Product) -> Product:
         sizes = found  # In "Cold Cups 16oz, 10 CT" the ounces are what fits in one.
     if not sizes or (sizes[0].unit == "ct" and _is_inside(product)):
         return product
-    size = sizes[-1]
+    size, pack = sizes[-1], product.pack
     if size.unit == "ct" and {each.unit for each in sizes} == {"ct"}:
-        size = sizes[0]  # In "Toilet Paper 4 Count, 360 CT" the rest counts the sheets.
+        if sizes[0].amount < size.amount:
+            pack = int(sizes[0].amount)  # "Toilet Paper 4 Count, 360 CT" has 360 sheets on a roll.
+        else:
+            size = sizes[0]
     elif product.name.startswith(")", size.end) or all(_same(each, size) for each in sizes):
         # In "Hairspray 6oz, 6 FZ" the ounces are fluid ounces.
         size = next((each for each in sizes if each.unit == "fl oz"), sizes[0])
     else:  # The store's own size comes last, as in "Cheese Chew for Dogs 35 LBs, 2.3 OZ".
         sizes = [size]
     name = _without(product.name, [(each.start, each.end) for each in sizes])
-    return replace(product, name=name, size=spell(product.name[size.start : size.end]))
+    return replace(product, name=name, size=spell(product.name[size.start : size.end]), pack=pack)
 
 
 def _same(one: Measure, other: Measure) -> bool:

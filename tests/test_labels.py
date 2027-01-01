@@ -33,7 +33,6 @@ def test_spelling_sizes_alike(size, expected):
         ("Spritz, 355 FZ", "", "drinks", ("Spritz", "355 ml")),
         ("Dog Chew for 35 LB Dogs, 2.3 OZ", "", "pet", ("Dog Chew for 35 LB Dogs", "2.3 oz")),
         ("Cold Cups 16oz, 10 CT", "", "home", ("Cold Cups 16oz", "10 ct")),
-        ("Toilet Paper 4 Count, 360 CT", "", "home", ("Toilet Paper 4 Count, 360 CT", "4 ct")),
         ("Avocado", "", "produce", ("Avocado", "1 each")),
         ("Avocado Bag", "", "produce", ("Avocado Bag", "")),
         ("Avocados, 4 ct, 1 CT", "", "produce", ("Avocados", "4 ct")),
@@ -41,10 +40,20 @@ def test_spelling_sizes_alike(size, expected):
 )
 def test_tidying_whole_foods_labels(name, brand, aisle, expected):
     product = tidy(Product(WF, name, 499, brand=brand, aisle=aisle))
-    if expected[0] != name:
-        assert (product.name, product.size) == expected
-    else:  # Two counts: the rolls come first.
-        assert product.size == expected[1]
+    assert (product.name, product.size) == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Toilet Paper 4 Count, 360 CT", ("Toilet Paper", "360 ct", 4)),
+        ("Bath Tissue 6 Roll 320 Sheet, 320 CT", ("Bath Tissue", "320 ct", 6)),
+        ("Baby Wipes 60 Count, 60 CT", ("Baby Wipes", "60 ct", 1)),
+    ],
+)
+def test_rolls_of_paper_have_sheets(name, expected):
+    product = tidy(Product(WF, name, 499, aisle="home"))
+    assert (product.name, product.size, product.pack) == expected
 
 
 @pytest.mark.parametrize(

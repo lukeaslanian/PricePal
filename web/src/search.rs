@@ -22,7 +22,7 @@ use crate::words::{self, Kind, Kinds, Word, fold, is, rename, split, tokenize};
 const HOUSE_BRAND_BONUS: f64 = 0.05;
 const PHRASE_BONUS: f64 = 0.1;
 const USUAL_BONUS: f64 = 0.15;
-const DIFFERENT_PENALTY: f64 = 0.15;
+const DIFFERENT_PENALTY: f64 = 0.3;
 const PREMIUM_PENALTY: f64 = 0.1;
 const OUT_OF_STOCK_PENALTY: f64 = 0.3;
 const SIZE_BONUS: f64 = 0.3;
@@ -31,12 +31,14 @@ const HOME_BONUS: f64 = 0.2;
 /// grape.
 const LONGER: f64 = 0.8;
 /// How much a good price counts among products that match about as well as the best one.
-const PRICE_BONUS: f64 = 0.25;
+const PRICE_BONUS: f64 = 0.3;
 const TINY_PENALTY: f64 = 0.2;
 /// How many of the best matches at each store say what size is usual.
 const TYPICAL: usize = 5;
 /// Packages are tiny if it takes more than three for the usual amount, and doubly so beyond six.
 const MANY: f64 = 3.0;
+/// Nobody buys seven to get the usual amount.
+const MOST_PACKS: u8 = 6;
 /// How much dearer it may be to buy one package fewer.
 const EACH_PACK: f64 = 0.05;
 const ABOUT_AS_WELL: f64 = 0.3;
@@ -101,6 +103,7 @@ pub fn comparable(product: &Product) -> Option<Amount> {
 /// A word from a search.
 struct Asked {
     text: String,
+    kinds: Kinds,
     /// How much it counts.
     counts: f64,
     /// Whether it's on no label anywhere, so it may be misspelled.
@@ -131,6 +134,7 @@ struct Query {
     /// Words that make that a different food, besides those that make anything one.
     different: &'static [String],
     animal: bool,
+    colors: Vec<String>,
 }
 
 impl Query {
@@ -140,13 +144,11 @@ impl Query {
         if words.is_empty() {
             words = tokenize(text);
         }
-        let main: Vec<String> = tokenize(subject(&name))
-            .into_iter()
-            .filter(|word| {
-                let number = word.bytes().all(|byte| byte.is_ascii_digit());
-                words::counts(word) == 1.0 && words::aisles_of(word).is_empty() && !number
-            })
-            .map(|word| words::typed(&word).to_owned())
+        let main: Vec<String> = subject(&name)
+            .iter()
+            .map(|word| &*word.text)
+            .filter(|word| words::counts(word) == 1.0 && words::aisles_of(word).is_empty())
+            .map(|word| words::typed(word).to_owned())
             .collect();
         let describes = |word: &&String| is(word, Kind::Part) || is(word, Kind::Adjective);
         let after = main.iter().rev().take_while(describes).count();
@@ -165,10 +167,12 @@ impl Query {
             usual: if last == 0 { words::usual(&food) } else { &[] },
             different: words::different(&food),
             animal: is(&food, Kind::Animal),
+            colors: words.iter().filter(|word| is(word, Kind::Color)).cloned().collect(),
             food,
             words: words
                 .into_iter()
                 .map(|text| Asked {
+                    kinds: Word::new(text.as_str().into()).kinds(),
                     counts: words::counts(&text),
                     unknown: !stores.iter().any(|index| index.knows(&text)),
                     text,
@@ -181,11 +185,22 @@ impl Query {
         self.words.iter().any(|asked| asked.text == word)
     }
 
-    /// Whether a word on a label makes it a different food than the one asked for.
-    fn rules_out(&self, word: &Clue) -> bool {
-        let imitation = self.animal && word.kinds.has(Kind::Imitation);
-        (imitation || word.kinds.has(Kind::Different) || self.different.contains(&word.text))
-            && !self.asks_for(&word.text)
+    /// The words of some kind that it asks for.
+    fn of_kind(&self, kind: Kind) -> impl Iterator<Item = &str> {
+        self.words.iter().filter(move |word| word.kinds.has(kind)).map(|word| word.text.as_str())
+    }
+
+    /// Whether a product is a different food than the one asked for.
+    fn rules_out(&self, entry: &Entry) -> bool {
+        let is_different = |word: &Clue| {
+            let imitation = self.animal && word.kinds.has(Kind::Imitation);
+            (imitation || word.kinds.has(Kind::Different) || self.different.contains(&word.text))
+                && !self.asks_for(&word.text)
+        };
+        // Gluten-free bread has to be that, and a red onion can't be a yellow one.
+        entry.words.iter().any(is_different)
+            || self.of_kind(Kind::Premium).any(|word| !entry.has(word))
+            || other_color(&self.colors, &entry.colors)
     }
 
     /// How much better it is to find it in some aisles than in others.
@@ -197,6 +212,11 @@ impl Query {
             _ => 0.0,
         }
     }
+}
+
+/// Whether these name different colors. If either names none, nobody knows.
+fn other_color(one: &[String], other: &[String]) -> bool {
+    !one.is_empty() && !other.is_empty() && !one.iter().any(|color| other.contains(color))
 }
 
 /// A word in a product's name, and how much it says about what the product is.
@@ -214,7 +234,7 @@ struct Clue {
 impl Clue {
     fn new(word: Word, heads: &[Word], subjects: &[Word]) -> Self {
         let among = |words: &[Word]| words.iter().any(|other| other.text == word.text);
-        let says = match word.text.bytes().all(|byte| byte.is_ascii_digit()) {
+        let says = match words::is_number(&word.text) {
             true => 1,
             false if word.is(Kind::Plain) => 4,
             false => 10,
@@ -303,22 +323,58 @@ fn phrases(name: &str) -> impl Iterator<Item = &str> {
     name.split([',', ':', '/']).flat_map(|part| part.split(" - ")).flat_map(|it| it.split(" – "))
 }
 
-/// The part of a phrase that says what it is: "tuna", in "tuna in olive oil".
-fn subject(phrase: &str) -> &str {
+/// The next word in some text, between what's before and after it.
+fn next_word(text: &str) -> Option<(&str, &str, &str)> {
+    let (before, rest) = split_while(text, |c| !in_word(c));
+    let (word, after) = split_while(rest, in_word);
+    (!word.is_empty()).then_some((before, word, after))
+}
+
+/// Drop what only says more about the words before it, as in "tuna in olive oil". But "3-in-1" and
+/// "bone in" say what it is.
+fn without_details(phrase: &str) -> &str {
+    let (mut last, mut rest) = ("", phrase);
+    while let Some((gap, word, after)) = next_word(rest) {
+        let follows = gap == " " && !matches!(last, "" | "bone");
+        if follows && matches!(word, "with" | "in" | "for" | "from") {
+            return phrase.strip_suffix(rest).unwrap_or(phrase);
+        }
+        (last, rest) = (word, after);
+    }
+    phrase
+}
+
+/// Split a phrase around what it has none of, such as "no salt" and "no sugar added".
+fn around_none(phrase: &str) -> Option<(&str, &str)> {
     let mut rest = phrase;
     loop {
-        rest = rest.trim_start_matches(|c| !in_word(c));
-        if rest.is_empty() {
-            return phrase;
-        }
-        let before = phrase.strip_suffix(rest).unwrap_or(phrase);
-        let (word, after) = split_while(rest, in_word);
-        let after_word = || before.strip_suffix(' ').is_some_and(|it| it.ends_with(in_word));
-        if matches!(word, "with" | "in" | "for" | "from") || word == "no" && after_word() {
-            return before;
+        let (_, word, after) = next_word(rest)?;
+        if word == "no"
+            && let Some((_, what, mut end)) = next_word(after)
+        {
+            if what == "added"
+                && let Some((" ", _, beyond)) = next_word(end)
+            {
+                end = beyond;
+            }
+            if let Some((" ", "added", beyond)) = next_word(end) {
+                end = beyond;
+            }
+            return Some((phrase.strip_suffix(after)?.strip_suffix(word)?, end));
         }
         rest = after;
     }
+}
+
+/// The words that say what a phrase is about: "ketchup", in "no sugar added ketchup with basil".
+fn subject(phrase: &str) -> Vec<Word<'_>> {
+    let (mut said, mut rest) = (Vec::new(), without_details(phrase));
+    while let Some((before, after)) = around_none(rest) {
+        said.extend(split(before));
+        rest = after;
+    }
+    said.extend(split(rest));
+    rename(&said).into_owned()
 }
 
 /// The nouns in a name that say what it is, most telling first, and all the words that are about
@@ -326,7 +382,7 @@ fn subject(phrase: &str) -> &str {
 fn find_heads(name: &str) -> (Vec<Word<'_>>, Vec<Word<'_>>) {
     let (mut heads, mut subjects) = (Vec::new(), Vec::new());
     for phrase in phrases(name) {
-        let said = rename(&split(subject(phrase))).into_owned();
+        let said = subject(phrase);
         // In "Sunflower Seeds Roasted Salted" the noun is "seed".
         let is_noun = |word: &&Word| {
             let letters = word.text.bytes().all(|byte| byte.is_ascii_alphabetic());
@@ -355,8 +411,8 @@ fn find_heads(name: &str) -> (Vec<Word<'_>>, Vec<Word<'_>>) {
 }
 
 /// Write words as text again.
-fn join(words: &[Word]) -> String {
-    words.iter().map(|word| &*word.text).collect::<Vec<_>>().join(" ")
+fn join<'a>(words: impl Iterator<Item = &'a Word<'a>>) -> String {
+    words.map(|word| &*word.text).collect::<Vec<_>>().join(" ")
 }
 
 /// What's needed to compare a product with a search, or with another product.
@@ -366,14 +422,18 @@ struct Entry {
     /// The same words, each once and in alphabetical order.
     words: Vec<Clue>,
     text: String,
+    /// The same without words like "organic" that don't make it another product.
+    same: String,
     /// What the label calls those, where that's different.
     also: Vec<String>,
     brand: Vec<String>,
     /// The nouns that say what it is, most telling first.
     heads: Vec<String>,
-    /// Words that make it a different food, such as root in root beer, or a different flavor.
+    /// Words that make it a different food, such as root in root beer, or a different flavor or
+    /// color.
     kind: Vec<String>,
     flavor: Vec<String>,
+    colors: Vec<String>,
     size: Option<Amount>,
     aisle: Option<Aisle>,
     house: bool,
@@ -385,22 +445,28 @@ impl Entry {
         let label = Label::new(&folded);
         let said = label.said();
         let mut words = label.words(&said).into_owned();
+        let mut brand = tokenize(&product.brand);
+        brand.sort_unstable();
+        brand.dedup();
+        for word in &brand {
+            if is(word, Kind::Premium) && !words.iter().any(|known| known.text == *word) {
+                words.push(Word::new(word.clone().into())); // As in "Organic Valley".
+            }
+        }
         let mut aisle = product.aisle;
         if words.len() > 1 && words.iter().any(|word| word.text == "frozen") {
             // Some labels say so, and others leave it to the aisle.
             words.retain(|word| word.text != "frozen");
             aisle = Some(Aisle::Frozen);
         }
-        let name = join(&words);
+        let name = join(words.iter());
         words.sort_unstable_by(|one, other| one.text.cmp(&other.text));
         words.dedup_by(|one, other| one.text == other.text);
-        let text = join(&words);
+        let text = join(words.iter());
+        let same = join(words.iter().filter(|word| !word.is(Kind::Either)));
         let own = |word: &Word| word.text.to_string();
         let also = said.iter().filter(|word| !words.iter().any(|known| known.text == word.text));
         let also = also.map(own).collect();
-        let mut brand = tokenize(&product.brand);
-        brand.sort_unstable();
-        brand.dedup();
 
         let (heads, subjects) = find_heads(&label.name);
         let words: Vec<Clue> =
@@ -417,12 +483,14 @@ impl Entry {
         Self {
             kind: words.iter().filter(is_kind).map(texts).collect(),
             flavor: words.iter().filter(|word| word.flavor).map(texts).collect(),
+            colors: words.iter().filter(|word| word.kinds.has(Kind::Color)).map(texts).collect(),
             heads: heads.iter().map(own).collect(),
             size: comparable(product),
             house: product.house(),
             name,
             words,
             text,
+            same,
             also,
             brand,
             aisle,
@@ -504,7 +572,7 @@ impl Entry {
             usual => self.words.iter().any(|word| usual.contains(&word.text)),
         };
         let mut everyday = 0.0;
-        if self.words.iter().any(|word| query.rules_out(word)) {
+        if query.rules_out(self) {
             everyday = -DIFFERENT_PENALTY;
         } else if position > 0.0 && usual && flavors == 0.0 {
             everyday = USUAL_BONUS;
@@ -541,13 +609,14 @@ impl Entry {
             _ => 0.0,
         };
         let organic = self.has("organic") == other.has("organic");
+        let kind = self.kind == other.kind && !other_color(&self.colors, &other.colors);
         let head = self.heads.iter().any(|head| other.heads.contains(head));
         let parts = [
             0.55 * (f64::from(shared) / f64::from(says(self) + says(other))),
             0.2 * size_likeness(self.size, other.size),
             brand,
             if organic { 0.0 } else { -0.15 },
-            if self.kind == other.kind { 0.0 } else { -0.3 },
+            if kind { 0.0 } else { -0.3 },
             if self.flavor == other.flavor { 0.0 } else { -0.1 },
             if head { 0.0 } else { -0.2 },
             aisles,
@@ -854,6 +923,11 @@ fn favor_low_prices(ranked: &mut [Found]) {
     sort_by_score(ranked);
 }
 
+/// Whether it's sold by the piece. Lemons are fine one by one.
+fn is_one(product: &Product) -> bool {
+    product.amount() == Some((1.0, Unit::Count))
+}
+
 /// Move products down if it takes a whole lot of them to get the usual amount.
 fn avoid_tiny_sizes(stores: &mut [Vec<Found>]) {
     let enough = stores.iter().map(|ranked| top(ranked)).fold(0.0, f64::max) - ABOUT_AS_WELL;
@@ -864,9 +938,8 @@ fn avoid_tiny_sizes(stores: &mut [Vec<Found>]) {
         middles(best.filter(|found| found.score >= enough).filter_map(|found| kind(found.entry)));
     for ranked in stores {
         for found in ranked.iter_mut() {
-            // Lemons are fine one by one.
             if let Some((kind, amount)) = kind(found.entry)
-                && found.product.amount() != Some((1.0, Unit::Count))
+                && !is_one(found.product)
             {
                 let packs = usual.get(&kind).copied().unwrap_or_default() / amount;
                 let tiny = u8::from(packs > MANY) + u8::from(packs > 2.0 * MANY);
@@ -877,11 +950,20 @@ fn avoid_tiny_sizes(stores: &mut [Vec<Found>]) {
     }
 }
 
+/// Whether it takes too many packages to get what the other stores sell.
+fn is_tiny(found: &Found, (usual, unit): Amount) -> bool {
+    let size = found.entry.size.filter(|size| size.1 == unit);
+    size.is_some_and(|(size, _)| packs_for(usual, size) > MOST_PACKS) && !is_one(found.product)
+}
+
 /// The same product in the size that costs least for an amount.
+///
+/// Nobody minds getting the organic one if it costs less.
 fn best_buy<'a, 'b>(
     ranked: &'b [Found<'a>],
     chosen: &'b Found<'a>,
     (wanted, unit): Amount,
+    query: &Query,
 ) -> &'b Found<'a> {
     let cost = |found: &Found| {
         let (amount, _) = found.entry.size.filter(|size| size.1 == unit)?;
@@ -893,9 +975,12 @@ fn best_buy<'a, 'b>(
     };
     let Some(mut least) = cost(chosen) else { return chosen };
     let mut best = chosen;
+    let asked: Vec<&str> =
+        query.of_kind(Kind::Either).filter(|word| chosen.entry.has(word)).collect();
     for found in ranked.iter().filter(|found| !found.taken.get()) {
         let (one, other) = (found.entry, chosen.entry);
-        if (&one.text, one.aisle) == (&other.text, other.aisle)
+        if (&one.same, one.aisle) == (&other.same, other.aisle)
+            && asked.iter().all(|word| one.has(word))
             && found.product.in_stock >= chosen.product.in_stock
             && let Some(cost) = cost(found)
             && cost < least
@@ -914,7 +999,7 @@ const DEPTH: usize = 40;
 const ANCHORS: usize = 10;
 /// The likeness at which two products count as the same thing, and as the same kind of thing.
 const SAME_THING: f64 = 0.58;
-const SAME_KIND: f64 = 0.4;
+const SAME_KIND: f64 = 0.36;
 /// What a product scores when it is the thing searched for, not just related to it.
 const SURE: f64 = 1.12;
 
@@ -960,6 +1045,10 @@ pub fn line_up(
         avoid_tiny_sizes(&mut stores);
     }
     stores.iter_mut().for_each(|ranked| favor_low_prices(ranked));
+    let usual = |row: &[Option<&Found>]| {
+        let sizes = row.iter().flatten().filter_map(|found| found.entry.size);
+        usual_amount(&sizes.collect::<Vec<_>>())
+    };
 
     let best_row = || {
         // The first of equally good rows, in store order.
@@ -1000,18 +1089,18 @@ pub fn line_up(
                 let fits = alike(&mut letters, anchor.entry, ranked, SAME_KIND);
                 *found = best_fit(&fits, ranked).and_then(|(place, _)| ranked.get(place));
             }
-            let sizes: Vec<Amount> =
-                row.iter().flatten().filter_map(|found| found.entry.size).collect();
-            if let Some(amount) = query.size.or_else(|| usual_amount(&sizes)) {
+            if let Some(amount) = query.size.or_else(|| usual(&row)) {
                 for (found, ranked) in row.iter_mut().zip(&stores) {
-                    *found = found.map(|found| best_buy(ranked, found, amount));
+                    *found = found.map(|found| best_buy(ranked, found, amount, &query));
                 }
             }
         }
+        let usual = if sure && query.size.is_none() { usual(&row) } else { None };
         let row = indexes.keys().zip(row).filter_map(|(store, found)| {
             let found = found?;
             found.taken.set(true);
-            Some((*store, found.product.clone()))
+            let is_tiny = usual.is_some_and(|usual| is_tiny(found, usual));
+            (!is_tiny).then(|| (*store, found.product.clone()))
         });
         Some(row.collect())
     };

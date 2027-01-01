@@ -3,7 +3,7 @@ from dataclasses import replace
 import pytest
 
 from pricepal.models import HM, LD, TJ, WF, WG, Product
-from pricepal.search import SearchIndex, asked_size, comparable, line_up
+from pricepal.search import SearchIndex, asked_size, comparable, food, line_up
 
 
 def names(query, *products, **kwargs):
@@ -141,6 +141,35 @@ def test_lookalikes_come_later(query, best, other):
     assert names(query, other, best)[0] == best
 
 
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Ketchup with Extra Tomatoes", "ketchup"),
+        ("No Sugar Added Ketchup", "ketchup"),
+        ("Black Beans, No Added Salt", "bean"),
+        ("3-in-1 Coffee", "coffee"),
+        ("Bone in Chicken Thighs", "chicken"),
+        ("Orange Juice No Pulp from Florida", "juice"),
+        ("Seitan", "seitan"),
+    ],
+)
+def test_what_a_name_is_about(name, expected):
+    assert food(Product(TJ, name, 100)) == expected
+
+
+def test_another_color_is_another_thing():
+    peppers = ["Yellow Bell Pepper", "Bell Pepper", "Red Bell Pepper"]
+    assert names("yellow bell pepper", *reversed(peppers)) == peppers
+    indexes = shelves(TJ=["Yellow Onion"], WF=["Red Onion"], LD=["Yellow onion"])
+    assert lined_up("onion", indexes)[0] == {TJ: "Yellow Onion", LD: "Yellow onion"}
+
+
+def test_numbers_only_narrow_a_search():
+    beef = ("Ground Beef", "80/20 Ground Beef", "Ground Beef, 93/7")
+    assert set(names("80/20 ground beef", *beef)) == set(beef)
+    assert names("80/20 ground beef", *beef)[0] == "80/20 Ground Beef"
+
+
 def test_the_aisle_says_what_something_is():
     def first(query, *products):
         shelf = [Product(WF, name, 100, aisle=aisle) for name, aisle in products]
@@ -275,6 +304,36 @@ def test_lists_take_the_size_that_costs_least():
     }
     [row] = line_up(indexes, "1 lb strawberries", rows=1, sure=True)
     assert (row[TJ].size, row[WF].size) == ("1 lb", "1 lb")
+
+
+def test_nobody_buys_seven_to_get_the_usual_amount():
+    indexes = {
+        TJ: shelf(TJ, ("Minced Garlic", "16 oz", 299)),
+        WF: shelf(WF, ("Minced Garlic", "2 oz", 99)),
+        LD: shelf(LD, ("Minced Garlic", "16 oz", 259)),
+    }
+    [row] = line_up(indexes, "minced garlic", rows=1, sure=True)
+    assert row.keys() == {TJ, LD}
+    [row] = line_up(indexes, "2 oz minced garlic", rows=1, sure=True)
+    assert row.keys() == {TJ, WF, LD}
+
+
+def test_the_organic_one_will_do_if_it_costs_less():
+    loaves = [("Wheat Bread", "24 oz", 459), ("Organic Wheat Bread", "24 oz", 339)]
+    indexes = {TJ: shelf(TJ, ("Wheat Bread", "24 oz", 299)), WF: shelf(WF, *loaves)}
+    assert lined_up("wheat bread", indexes, rows=1, sure=True) == [
+        {TJ: "Wheat Bread", WF: "Organic Wheat Bread"}
+    ]
+    # Anything else won't do if organic is what was asked for.
+    assert lined_up("organic wheat bread", indexes, rows=1, sure=True) == [
+        {WF: "Organic Wheat Bread"}
+    ]
+
+
+def test_a_brand_can_say_that_it_is_organic():
+    milk = Product(WF, "Whole Milk", 699, brand="Organic Valley", size="64 fl oz")
+    index = SearchIndex([milk, Product(WF, "Whole Milk", 399, size="64 fl oz")])
+    assert index.search("organic milk")[0] == milk
 
 
 def test_more_for_the_same_price_is_better():

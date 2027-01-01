@@ -54,6 +54,8 @@ PREMIUM = _KINDS["premium"]
 FLAVORS = _KINDS["flavor"]
 IMITATION = _KINDS["imitation"]
 ANIMAL = _KINDS["animal"]
+COLORS = _KINDS["color"]
+EITHER = _KINDS["either"]
 COUNTS = {word: float(count) for word, count in _FILE["counts"].items()}
 TYPED = {word: _stem(meaning) for word, meaning in _FILE["typed"].items()}
 USUAL = _section("usual")
@@ -77,6 +79,11 @@ for _name, _others in _FILE["same"].items():
         _NAMES.setdefault(_other[0], []).append((_other, _said))
 for _others in _NAMES.values():
     _others.sort(key=lambda names: -len(names[0]))
+
+
+def counts(word: str) -> float:
+    """How much a word counts in a search. Low ones narrow it without ruling products out."""
+    return COUNTS.get("number" if word.isdigit() else word, 1.0)
 
 
 def split(text: str) -> list[str]:

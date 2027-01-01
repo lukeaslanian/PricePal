@@ -22,6 +22,9 @@ pub enum Kind {
     Flavor,
     Imitation,
     Animal,
+    Color,
+    /// Doesn't make it another product, such as "organic".
+    Either,
     /// Makes anything a different food, such as "pickled".
     Different,
 }
@@ -37,6 +40,8 @@ impl Kind {
             "flavor" => &[Kind::Flavor],
             "imitation" => &[Kind::Imitation],
             "animal" => &[Kind::Animal],
+            "color" => &[Kind::Color],
+            "either" => &[Kind::Either],
             _ => &[],
         }
     }
@@ -159,7 +164,7 @@ pub struct Word<'a> {
 }
 
 impl<'a> Word<'a> {
-    fn new(text: Cow<'a, str>) -> Self {
+    pub fn new(text: Cow<'a, str>) -> Self {
         Self { meaning: VOCABULARY.words.get(&*text), text }
     }
 
@@ -181,8 +186,14 @@ pub fn is(word: &str, kind: Kind) -> bool {
     Word::new(word.into()).is(kind)
 }
 
+/// Whether a word is a number, such as both in "80/20 ground beef".
+pub fn is_number(word: &str) -> bool {
+    word.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 /// How much a word counts in a search. Low ones narrow it without ruling products out.
 pub fn counts(word: &str) -> f64 {
+    let word = if is_number(word) { "number" } else { word };
     VOCABULARY.counts.get(word).copied().unwrap_or(1.0)
 }
 
@@ -285,20 +296,27 @@ pub fn split(folded: &str) -> Vec<Word<'_>> {
     words
 }
 
+/// The name that some words start with: how many of them it takes, and what to call it instead.
+fn name_first(words: &[Word]) -> Option<(usize, &'static [String])> {
+    let same = |(said, _): &&(Vec<String>, Vec<String>)| {
+        said.len() <= words.len() && said.iter().zip(words).all(|(said, word)| *said == word.text)
+    };
+    let (said, name) = words.first()?.names().iter().find(same)?;
+    Some((said.len(), name))
+}
+
 /// Call everything by one name: garbanzo beans become chickpeas.
 pub fn rename<'a, 'b>(words: &'b [Word<'a>]) -> Cow<'b, [Word<'a>]> {
-    if words.iter().all(|word| word.names().is_empty()) {
+    let mut ends = (0..words.len()).filter_map(|at| words.get(at..));
+    if !ends.any(|rest| name_first(rest).is_some()) {
         return words.into(); // As most do.
     }
     let mut result = Vec::with_capacity(words.len());
     let mut rest = words;
     while let [first, after @ ..] = rest {
-        let same = |(said, _): &&(Vec<String>, Vec<String>)| {
-            said.len() <= rest.len() && said.iter().zip(rest).all(|(said, word)| *said == word.text)
-        };
-        if let Some((said, name)) = first.names().iter().find(same) {
+        if let Some((count, name)) = name_first(rest) {
             result.extend(name.iter().map(|word| Word::new(word.into())));
-            rest = rest.get(said.len()..).unwrap_or(after);
+            rest = rest.get(count..).unwrap_or(after);
         } else {
             result.push(first.clone());
             rest = after;

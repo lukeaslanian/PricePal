@@ -34,6 +34,10 @@ ketchup|sugar|cereal|granola bars|chickpeas|garbanzo beans|diced tomatoes|chicke
 vanilla extract|toilet paper|paper towels|dish soap|trash bags|shampoo|toothpaste|diapers|dog food
 kimchi|ramen|gochujang|flourr|yoghurt|pop corn|ice cream sandwiches|peanut butter cups|vegan butter
 imitation crab|pickles
+burgers|organic whole milk|organic bread|gluten free bread|yellow bell pepper|red onions
+white beans|bone in chicken thighs|80/20 ground beef|gallon of water|spaghetti sauce|deli ham
+apple pie|mandarins|no salt added black beans|no sugar added ketchup|no added sugar peanut butter
+3-in-1 coffee|low no no
 ½ lb ham|12|6 pack|%|()|, -|🍎|김치|milk milk milk|no sugar|with milk|in|organic|store brand|x 2
 """.replace("\n", "|").strip("|")
 SIGNS = "0123456789abcx%&'()[]{}.,:;*/-_½⅔⁄×²éñßİﬁ™®①’\u0301\u00a0 \n"

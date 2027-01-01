@@ -25,8 +25,9 @@ from pricepal.words import (
     AISLES_OF,
     ANIMAL,
     ANYTHING,
-    COUNTS,
+    COLORS,
     DIFFERENT,
+    EITHER,
     FLAVORS,
     HOME,
     IMITATION,
@@ -37,6 +38,7 @@ from pricepal.words import (
     TYPED,
     USUAL,
     WEIGHS,
+    counts,
     fold,
     rename,
     split,
@@ -45,14 +47,16 @@ from pricepal.words import (
 
 _PARENTHESES = re.compile(r"\([^)]*\)|\[[^\]]*\]")
 _SEGMENTS = re.compile(r",|:|\s[-–]\s|/")
-_QUALIFIER = re.compile(r"\b(?:with|in|for|from)\b|(?<=\w )no\b")
+# What follows these says more about the words before them, but not in "3-in-1" and "bone in".
+_QUALIFIER = re.compile(r"(?<=\w )(?<!\bbone )(?:with|in|for|from)\b")
+_WITHOUT = re.compile(r"\bno\W+(?:added )?\w+(?: added)?\b")
 _COUNT = re.compile(r"^([0-9]{1,6}) +(?=[a-z])")
 _OF_A_KIND = {"flavor", "scent"}
 
 _HOUSE_BRAND_BONUS = 0.05
 _PHRASE_BONUS = 0.1
 _USUAL_BONUS = 0.15
-_DIFFERENT_PENALTY = 0.15
+_DIFFERENT_PENALTY = 0.3
 _PREMIUM_PENALTY = 0.1
 _OUT_OF_STOCK_PENALTY = 0.3
 _SIZE_BONUS = 0.3
@@ -62,11 +66,12 @@ _HOME_BONUS = 0.2
 # For words that only start like one in the search, when that's a word too: grapefruit isn't grape.
 _LONGER = 0.8
 # How much a good price counts among products that match about as well as the best one.
-_PRICE_BONUS = 0.25
+_PRICE_BONUS = 0.3
 _TINY_PENALTY = 0.2
 _TYPICAL = 5  # How many of the best matches at each store say what size is usual.
 # Packages are tiny if it takes more than three for the usual amount, and doubly so beyond six.
 _MANY = 3
+_MOST_PACKS = 6  # Nobody buys seven to get the usual amount.
 _EACH_PACK = 0.05  # How much dearer it may be to buy one package fewer.
 _ABOUT_AS_WELL = 0.3
 
@@ -123,12 +128,16 @@ class _Entry:
     joined: frozenset[str]
     brand: frozenset[str]
     text: str
+    # The same without words like "organic" that don't make it another product.
+    same: str
     # The nouns that say what it is, most telling first.
     head: str
     heads: frozenset[str]
-    # Words that make it a different food, such as root in root beer, or a different flavor.
+    # Words that make it a different food, such as root in root beer, or a different flavor or
+    # color.
     kind: frozenset[str]
     flavor: frozenset[str]
+    colors: frozenset[str]
     size: Amount | None
     aisle: str
     house: bool
@@ -141,6 +150,11 @@ def _says(word: str) -> int:
     return 4 if word in PLAIN else 10
 
 
+def _subject(phrase: str) -> str:
+    """What a phrase is about: "ketchup", in "no sugar added ketchup with extra tomatoes"."""
+    return _WITHOUT.sub(" ", _QUALIFIER.split(phrase, maxsplit=1)[0])
+
+
 def _index(product: Product) -> _Entry:
     raw = fold(product.name)
     name = without_sizes(_PARENTHESES.sub(" ", raw))
@@ -148,6 +162,8 @@ def _index(product: Product) -> _Entry:
     tokens = rename(words) or words
     # As in "Soymilk (Black Sesame)".
     tokens += [word for word in tokenize(" ".join(_PARENTHESES.findall(raw))) if word in FLAVORS]
+    brand = frozenset(tokenize(product.brand))
+    tokens += sorted(PREMIUM & brand - set(tokens))  # As in "Organic Valley".
     aisle = product.aisle
     if "frozen" in tokens and len(tokens) > 1:
         # Some labels say so, and others leave it to the aisle.
@@ -156,7 +172,7 @@ def _index(product: Product) -> _Entry:
 
     heads, subject = [], []
     for segment in _SEGMENTS.split(name):
-        said = rename(split(_QUALIFIER.split(segment, maxsplit=1)[0]))
+        said = rename(split(_subject(segment)))
         subject += said
         # In "Sunflower Seeds Roasted Salted" the noun is "seed".
         nouns = [
@@ -184,12 +200,14 @@ def _index(product: Product) -> _Entry:
         tokens={word: _says(word) if word in subject else min(_says(word), 4) for word in known},
         also=frozenset(words) - known,
         joined=frozenset(a + b for a, b in pairwise(tokens)),
-        brand=frozenset(tokenize(product.brand)),
+        brand=brand,
         text=" ".join(sorted(known)),
+        same=" ".join(sorted(known - EITHER)),
         head=heads[0] if heads else "",
         heads=frozenset(heads),
         kind=frozenset(kind),
         flavor=FLAVORS & known - set(heads),
+        colors=COLORS & known,
         size=comparable(product),
         aisle=aisle,
         house=product.house,
@@ -199,6 +217,11 @@ def _index(product: Product) -> _Entry:
 def food(product: Product) -> str:
     """The word that says what a product is: "yogurt" for "Greek Yogurt, Plain"."""
     return _index(product).head
+
+
+def _other_color(one: frozenset[str], other: frozenset[str]) -> bool:
+    """Whether these name different colors. If either names none, nobody knows."""
+    return bool(one and other) and one.isdisjoint(other)
 
 
 def _word_score(query: str, word: str, typos: bool = True) -> float:
@@ -220,14 +243,13 @@ class _Query:
         self.words = tokenize(name) or tokenize(text)
         self.possible = 0.0
         for word in self.words:  # sum() rounds in its own way, and the web app has to agree.
-            self.possible += COUNTS.get(word, 1.0)
+            self.possible += counts(word)
         self.pairs = list(pairwise(self.words))
         # The nouns that matter, as in "tuna in water" and "frozen peas".
-        subject = tokenize(_QUALIFIER.split(name, maxsplit=1)[0])
         main = [
             TYPED.get(word, word)
-            for word in subject
-            if word not in COUNTS and word not in AISLES_OF and not word.isdigit()
+            for word in tokenize(_subject(name))
+            if counts(word) == 1 and word not in AISLES_OF
         ]
         last = len(main) - 1
         while last > 0 and (main[last] in PARTS or main[last] in ADJECTIVES):
@@ -238,6 +260,10 @@ class _Query:
         imitation = IMITATION if food in ANIMAL else frozenset()
         self.different = (DIFFERENT.get(food, frozenset()) | ANYTHING | imitation) - asked
         self.unasked = PREMIUM - asked
+        # Gluten-free bread has to be that, and a red onion can't be a yellow one.
+        self.premium = PREMIUM & asked
+        self.colors = COLORS & asked
+        self.either = EITHER & asked
         # How much better it is to find it in some aisles than in others.
         self.aisles = {aisle: _HOME_BONUS for aisle in HOME.get(food, ())} or _FRESH_BONUS
 
@@ -250,7 +276,7 @@ def _score(query: _Query, similar: dict[str, dict[str, float]], entry: _Entry) -
     earned = position = 0.0
     matched: set[str] = set()
     for word in query.words:
-        weight = COUNTS.get(word, 1.0)
+        weight = counts(word)
         if word in compounds or word in entry.joined:
             earned += weight
             continue
@@ -288,7 +314,11 @@ def _score(query: _Query, similar: dict[str, dict[str, float]], entry: _Entry) -
     everyday = 0.0
     premium = query.unasked & entry.tokens.keys()
     usual = query.usual & entry.tokens.keys() if query.usual else not (other or premium)
-    if query.different & entry.tokens.keys():
+    if (
+        query.different & entry.tokens.keys()
+        or query.premium - entry.tokens.keys()
+        or _other_color(query.colors, entry.colors)
+    ):
         everyday = -_DIFFERENT_PENALTY
     elif position and usual and not flavors:
         everyday = _USUAL_BONUS
@@ -321,7 +351,7 @@ def _likeness(one: _Entry, other: _Entry) -> float:
         likeness += 0.1
     if ("organic" in one.tokens) != ("organic" in other.tokens):
         likeness -= 0.15
-    if one.kind != other.kind:
+    if one.kind != other.kind or _other_color(one.colors, other.colors):
         likeness -= 0.3
     if one.flavor != other.flavor:
         likeness -= 0.1
@@ -488,11 +518,29 @@ def _avoid_tiny_sizes(left: dict[str, _Ranked]) -> dict[str, _Ranked]:
     }
 
 
-def _best_buy(ranked: _Ranked, place: int, wanted: Amount) -> int:
-    """The place of the same product in the size that costs least for an amount."""
+def _without_tiny_sizes(row: dict[str, _Entry]) -> dict[str, _Entry]:
+    """Leave out stores where it takes too many packages to get what the others sell."""
+    usual = usual_amount([entry.size for entry in row.values()])
+
+    def fits(entry: _Entry) -> bool:
+        if not usual or not entry.size or entry.size[1] != usual[1]:
+            return True
+        return (
+            entry.product.amount == (1, "ct") or packs_for(usual[0], entry.size[0]) <= _MOST_PACKS
+        )
+
+    return {store: entry for store, entry in row.items() if fits(entry)}
+
+
+def _best_buy(ranked: _Ranked, place: int, wanted: Amount, query: _Query) -> int:
+    """The place of the same product in the size that costs least for an amount.
+
+    Nobody minds getting the organic one if it costs less.
+    """
     chosen = ranked[place][1]
     if not chosen.size or chosen.size[1] != wanted[1]:
         return place
+    asked = query.either & chosen.tokens.keys()
 
     def cost(entry: _Entry) -> float:
         packs = packs_for(wanted[0], entry.size[0])
@@ -503,7 +551,8 @@ def _best_buy(ranked: _Ranked, place: int, wanted: Amount) -> int:
     options = [  # More for the same price is better.
         (cost(entry), -entry.size[0], number != place, number)
         for number, (_, entry) in enumerate(ranked)
-        if (entry.text, entry.aisle) == (chosen.text, chosen.aisle)
+        if (entry.same, entry.aisle) == (chosen.same, chosen.aisle)
+        and asked <= entry.tokens.keys()
         and entry.size
         and entry.size[1] == wanted[1]
         and entry.product.in_stock >= chosen.product.in_stock
@@ -515,7 +564,7 @@ _DEPTH = 40  # Products considered at each store when lining them up.
 _ANCHORS = 10
 # The likeness at which two products count as the same thing, and as the same kind of thing.
 _SAME_THING = 0.58
-_SAME_KIND = 0.4
+_SAME_KIND = 0.36
 _SURE = 1.12  # What a product scores when it is the thing searched for, not just related to it.
 
 
@@ -540,7 +589,8 @@ def line_up(
         best = max((ranked[0][0] for ranked in left.values() if ranked), default=0.0)
         enough = min(_SURE, best - 0.2)
         left = {store: [each for each in r if each[0] >= enough] for store, r in left.items()}
-    wanted = asked_size(query)[0]
+    asked = _Query(query)
+    wanted = asked.size
     if not wanted:
         left = _avoid_tiny_sizes(left)
     left = {store: _favor_low_prices(ranked) for store, ranked in left.items()}
@@ -589,8 +639,12 @@ def line_up(
                     row[store] = found[1]
             sizes = [left[store][row[store]][1].size for store in left if store in row]
             if amount := wanted or usual_amount(sizes):
-                row = {store: _best_buy(left[store], place, amount) for store, place in row.items()}
-        result.append(
-            {store: left[store].pop(row[store])[1].product for store in left if store in row}
-        )
+                row = {
+                    store: _best_buy(left[store], place, amount, asked)
+                    for store, place in row.items()
+                }
+        entries = {store: left[store].pop(row[store])[1] for store in left if store in row}
+        if sure and not wanted:
+            entries = _without_tiny_sizes(entries)
+        result.append({store: entry.product for store, entry in entries.items()})
     return result

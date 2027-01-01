@@ -42,8 +42,8 @@ black beans [store brand]
 
 Sizes are evened out before prices are compared. If one store sells a quart of something and the
 rest sell half a gallon, it counts as two quarts. Each store gets the size that costs least for that
-amount, and things in stock come first. Brackets say which version to match, and you can swap any
-product for another one by hand.
+amount, or the organic version when that costs even less. Things in stock come first. Brackets say
+which version to match, and you can swap any product for another one by hand.
 
 Stores describe the same thing in different ways, so both apps work out three things about every
 product:
