@@ -15,12 +15,14 @@ item side by side at each store.
 | H Mart | Its online shop, which can differ from the shelves | Its website |
 | Harris Teeter | Any store, [with a free key](#harris-teeter) | Kroger's public API |
 
-A [daily job](.github/workflows/prices.yml) downloads new prices for stores in Washington, DC, and
-keeps a history to point out when something is unusually cheap.
+For now, prices are only for the Washington, DC, area. A [daily job](.github/workflows/prices.yml)
+downloads new ones for a store of each chain there, and keeps a history to point out when something
+is unusually cheap.
 
 There are two versions, with the same prices, search and totals:
 
-- **[Terminal app](#terminal-app)**, written in Python. It also downloads prices for your own stores.
+- **[Terminal app](#terminal-app)**, written in Python. It can also download prices for stores
+  elsewhere.
 - **[Web app](#web-app)**, written in Rust and compiled to WebAssembly. Use it at
   **[lukeaslanian.com/pricepal](https://lukeaslanian.com/pricepal/)**, on a computer or a phone.
 
@@ -131,6 +133,9 @@ together. Tap a line on it to change how many you want or swap the product.
 It ends with a QR code that opens the list on your phone, and a barcode that has something to say
 about your groceries. Everything runs in your browser, and your lists stay there, separate from the
 terminal app's.
+
+The round buttons at the top choose the colors: matcha, lavender or dark. They're the themes of the
+rest of lukeaslanian.com, and a choice made on either one counts for both.
 
 To run it yourself, you need [Rust](https://rustup.rs) and [Trunk](https://trunkrs.dev):
 

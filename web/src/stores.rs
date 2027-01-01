@@ -16,6 +16,7 @@ pub fn Stores(state: State) -> impl IntoView {
     view! {
         <section class="stores" aria-labelledby="stores-title">
             <h2 id="stores-title">"Your stores"</h2>
+            <p>"For now, prices are only for the DC area. H Mart's are from its online shop."</p>
             <p>"Tap a store to leave it out."</p>
             <ul>{stores.collect_view()}</ul>
         </section>

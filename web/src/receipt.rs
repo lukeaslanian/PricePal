@@ -35,8 +35,8 @@ pub fn Receipt(state: State) -> impl IntoView {
         let dates = || shelves.0.values().map(|shelf| shelf.as_of.as_str());
         let (first, last) = (dates().min().map(short_date), dates().max().map(short_date));
         match (first, last) {
-            (Some(first), Some(last)) if first != last => format!("Prices from {first} to {last}"),
-            (first, _) => format!("Prices from {}", first.unwrap_or_default()),
+            (Some(first), Some(last)) if first != last => format!("{first} to {last}"),
+            (first, _) => first.unwrap_or_default(),
         }
     };
     view! {
@@ -75,7 +75,7 @@ pub fn Receipt(state: State) -> impl IntoView {
                     <h3 id="receipt-title" tabindex="-1">
                         "PricePal"
                     </h3>
-                    <p class="date">{dates}</p>
+                    <p class="date">"DC area prices from " {dates}</p>
                     <Show
                         when=move || filled.get() && !state.writing.get()
                         fallback=move || view! { <Note state /> }

@@ -26,7 +26,8 @@ _DOWNLOADS = {
     HT: harris_teeter.download,
     HM: h_mart.download,
 }
-# Locations to use until others are chosen. All but H Mart's online shop are in Washington, DC.
+# Locations to use until others are chosen. All but H Mart's online shop are in Washington, DC, and
+# the web app and the README say so.
 DEFAULTS = {TJ: "621", WF: "hstreet", LD: "1542", WG: "143", HT: "20001", HM: "online"}
 
 _SUNDAY = 6
