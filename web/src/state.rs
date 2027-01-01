@@ -134,6 +134,8 @@ pub struct State {
     pub notice: RwSignal<Notice>,
     /// Whether the last line was just added, so the receipt can print it.
     pub printing: RwSignal<bool>,
+    /// Whether the shelf has all its prices.
+    pub stocked: RwSignal<bool>,
 }
 
 impl State {
@@ -184,6 +186,7 @@ impl State {
             writing: RwSignal::new(false),
             notice: RwSignal::default(),
             printing: RwSignal::new(false),
+            stocked: RwSignal::new(false),
         };
         state.restore_basket();
         state.open_shared();

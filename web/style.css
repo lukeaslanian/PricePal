@@ -42,7 +42,7 @@
   --shine: rgb(255 255 255 / 0.35);
   /* Shadows, as red, green and blue */
   --shade: 31 40 26;
-  /* Painted wood, for the shop sign, the shelves and the bar on phones */
+  /* Painted wood, for the boards, the shelves and the bar on phones */
   --wood: #2f4320;
   --wood-dark: #1f2f14;
   --on-wood: #f6f2e4;
@@ -62,8 +62,9 @@
   --paper: #fdfbf4;
   --print: #26261f;
   --faded: #62615a;
-  /* Half of the theme's button. The other half is --ground. */
-  --swatch: #a08ddc;
+  --sign: #fbf9f1;
+  /* On the theme's button */
+  --star: #57793d;
 }
 
 /* Matcha the other way around: violet, with green for what can be pressed */
@@ -77,7 +78,7 @@
   --shade: 35 31 51;
   --wood: #3c2f69;
   --wood-dark: #271d49;
-  --swatch: #9dbd7c;
+  --star: #7a63c9;
 }
 
 [data-theme="dark"] {
@@ -106,7 +107,8 @@
   --hm: #553721;
   --hm-ink: #f3c9a3;
   --paper: #e9e4d6;
-  --swatch: #c9dea6;
+  --sign: #131813;
+  --star: #26261f;
 }
 
 :root {
@@ -308,74 +310,104 @@ em {
   white-space: nowrap;
 }
 
-/* The shop's sign, with a fine line painted around it */
+/* The sign at the top: the DC flag, with its stars for choosing a theme and its bars as boards */
 header {
-  align-items: baseline;
-  background: linear-gradient(rgb(255 255 255 / 0.07), transparent) var(--wood);
-  border-bottom: 0.3125rem solid var(--wood-dark);
-  box-shadow: 0 0.25rem 0.75rem rgb(var(--shade) / 0.3);
-  color: var(--on-wood);
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem 1.25rem;
-  padding: 1.5rem max(var(--gutter), (100% - 85rem) / 2) 1.375rem;
+  align-items: center;
+  background: var(--sign);
+  border-bottom: 1px solid var(--hair);
+  box-shadow: 0 0.25rem 0.75rem rgb(var(--shade) / 0.25);
+  color: var(--title);
+  display: grid;
+  gap: 0.5rem 1rem;
+  grid-template-columns: 1fr auto;
+  padding: 0.8125rem max(var(--gutter), (100% - 85rem) / 2) 0.9375rem;
   position: relative;
-}
-
-header::before {
-  border: 1px solid color-mix(in srgb, var(--on-wood), transparent 65%);
-  content: "";
-  inset: 0.5rem;
-  pointer-events: none;
-  position: absolute;
 }
 
 h1 {
-  font-size: clamp(2.125rem, 1.75rem + 1.6vw, 2.875rem);
+  font-size: 2.125rem;
   line-height: 1;
 }
 
-header p {
-  color: color-mix(in srgb, var(--on-wood), var(--wood) 15%);
+/* Only for screen readers. The boards show what this says. */
+.unseen {
+  clip-path: inset(50%);
+  height: 1px;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
 }
 
-header :focus-visible {
-  outline-color: var(--on-wood);
-  outline-offset: 5px;
-}
-
-/* A round sample of each theme's paint, with a ring around the one in use */
 .themes {
-  --ring: var(--wood);
-  align-self: center;
   display: flex;
-  gap: 0.875rem;
-  margin: 0 0.25rem 0 auto;
+  gap: 0.375rem;
+  justify-self: center;
 }
 
 .themes button {
-  background: linear-gradient(135deg, var(--ground) 50%, var(--swatch) 50%);
+  --paint: var(--star);
   border: 0;
   border-radius: 50%;
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--on-wood), transparent 50%);
-  height: 1.375rem;
+  display: grid;
+  height: 2rem;
   min-height: 0;
   padding: 0;
+  place-items: center;
   position: relative;
+  width: 2rem;
+}
+
+.themes button::before {
+  background: var(--paint);
+  clip-path: polygon(
+    50% 2.4%,
+    61.8% 38.7%,
+    100% 38.7%,
+    69.1% 61.2%,
+    80.9% 97.6%,
+    50% 75.1%,
+    19.1% 97.6%,
+    30.9% 61.2%,
+    0 38.7%,
+    38.2% 38.7%
+  );
+  content: "";
+  height: 1.375rem;
   width: 1.375rem;
 }
 
+[data-theme="dark"] .themes button {
+  --paint: color-mix(in srgb, var(--star), #fff 45%);
+}
+
+/* A ring around the one in use */
 .themes [aria-pressed="true"] {
-  box-shadow:
-    0 0 0 2px var(--ring),
-    0 0 0 4px var(--on-wood);
+  box-shadow: inset 0 0 0 1.5px var(--paint);
 }
 
 /* Easier to tap than it looks */
 .themes button::after {
   content: "";
-  inset: -0.75rem -0.4375rem;
+  inset: -0.5rem -0.1875rem;
   position: absolute;
+}
+
+/* Two rows of flaps, like the boards in old train stations. sign.js draws them over these bars. */
+.board {
+  background: linear-gradient(
+    var(--wood) 1.8125rem,
+    transparent 0 2.1875rem,
+    var(--wood) 0 4rem,
+    transparent 0
+  );
+  color: var(--on-wood);
+  cursor: pointer;
+  font-size: 0.9375rem;
+  font-weight: 650;
+  grid-column: 1 / -1;
+  height: 4.1875rem;
+  margin-bottom: -0.1875rem; /* Its shadow */
+  width: 100%;
 }
 
 .page {
@@ -412,8 +444,15 @@ main {
   gap: 1rem;
 }
 
+.find > p,
+.browse > p {
+  font-size: 0.9375rem;
+  line-height: 1.4;
+}
+
 .find p {
   color: var(--quiet);
+  text-wrap: pretty;
 }
 
 form[role="search"] {
@@ -1489,21 +1528,6 @@ footer a {
 }
 
 @media (max-width: 47.99rem) {
-  header {
-    gap: 0.25rem 1rem;
-    padding-block: 1.25rem 1.125rem;
-  }
-
-  header::before {
-    inset: 0.375rem;
-  }
-
-  header p {
-    font-size: 0.9375rem;
-    order: 1;
-    width: 100%;
-  }
-
   .page {
     padding-top: 1.125rem;
   }
@@ -1577,14 +1601,29 @@ footer a {
 
 /* Groceries on the left, and the list on the right */
 @media (min-width: 48rem) {
+  main,
+  header {
+    column-gap: var(--gutter);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
   main {
     align-items: start;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  h1 {
+    font-size: clamp(3rem, 1.75rem + 2.6vw, 4rem);
+    grid-row: 1 / 3;
+  }
+
+  .board {
+    grid-column: 2;
   }
 }
 
 @media (min-width: 64rem) {
-  main {
+  main,
+  header {
     grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
   }
 }

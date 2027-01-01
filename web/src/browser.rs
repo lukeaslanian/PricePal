@@ -15,6 +15,10 @@ extern "C" {
     /// The page starts downloading these before the app has arrived. See index.html.
     #[wasm_bindgen(thread_local_v2, js_name = files)]
     static FILES: Promise;
+
+    /// Show two lines on the boards at the top, or else a welcome. A tab pushes what follows it to
+    /// the right. See sign.js.
+    pub fn sign(first: &str, second: &str);
 }
 
 /// What a store's prices are, and how they've changed.

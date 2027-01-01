@@ -37,6 +37,8 @@ fn look_up_from(state: State, lines: Lines, at: usize) {
     if let (Some((_, label)), Some(line)) = (STAPLES.get(at), lines.read_value().get(at)) {
         line.set(Some(state.look_up(label)));
         set_timeout(move || look_up_from(state, lines, at + 1), Duration::ZERO);
+    } else {
+        state.stocked.set(true);
     }
 }
 

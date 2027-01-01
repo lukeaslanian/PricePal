@@ -34,6 +34,7 @@ pub fn App() -> impl IntoView {
     move || match state.get() {
         None => ().into_any(),
         Some(Err(error)) => {
+            browser::sign("Out of order", "Try again later");
             view! { <p class="page">"Couldn't load the prices. " {error}</p> }.into_any()
         }
         Some(Ok(state)) => view! { <Shop state /> }.into_any(),
@@ -53,6 +54,26 @@ fn Shop(state: State) -> impl IntoView {
     };
     let searching = Memo::new(move |_| !state.query.read().trim().is_empty());
 
+    // The boards at the top say what was added last, and where the list costs least. They wait for the
+    // shelf, which is quicker when nothing else is moving.
+    Effect::new(move || {
+        if !state.stocked.get() {
+            return;
+        }
+        let (basket, plan) = (state.basket.read(), state.plan.get());
+        let Some((line, plan)) = basket.lines.last().zip(plan) else {
+            return browser::sign("", "");
+        };
+        let price = line.cheapest(&state.stores.read(), state.prime.get());
+        let price = price.map_or(String::new(), |(cents, _)| money(cents));
+        let place = match plan.stores[..] {
+            [store] => store.name().to_owned(),
+            _ => format!("{} stores", plan.stores.len()),
+        };
+        let total = money(plan.cents);
+        browser::sign(&format!("{}\t{price}", line.label), &format!("{place}\t{total}"));
+    });
+
     view! {
         <div class="page" class:searching=searching on:keydown=escape>
             <main>
@@ -64,7 +85,12 @@ fn Shop(state: State) -> impl IntoView {
                     </Show>
                     // Hidden rather than removed, so that its prices are only looked up once.
                     <div class="browse" hidden=searching>
-                        <p>"Tap what you need. Lowest prices shown."</p>
+                        <p>
+                            "Tap what you want to compare; the lowest known price for each at our "
+                            "dataset's DC area stores is shown. After you're happy with your comparison "
+                            "set, see the receipt-style listing of the best store or set of stores for "
+                            "what you chose!"
+                        </p>
                         <GroceryShelf state />
                         <Stores state />
                     </div>

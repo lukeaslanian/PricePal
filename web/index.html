@@ -4,12 +4,12 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="description" content="Compare your shopping list at Trader Joe's, Whole Foods, Lidl, Wegmans and H Mart in the DC area." />
-    <meta name="theme-color" content="#3e5030" />
+    <meta name="theme-color" content="#fbf9f1" />
     <title>PricePal: find the cheapest store for your shopping list</title>
     <script>
       // The theme chosen last, here or elsewhere on lukeaslanian.com, or else one to suit the device.
       // These colors are for the browser's own bars. The page's are in style.css.
-      const themes = { matcha: "#3e5030", lavender: "#4a3e74", dark: "#344429" };
+      const themes = { matcha: "#fbf9f1", lavender: "#fbf9f1", dark: "#131813" };
       const night = matchMedia("(prefers-color-scheme: dark)");
       const savedTheme = () => {
         try {
@@ -64,12 +64,15 @@
   <body>
     <header>
       <h1>PricePal</h1>
-      <p>Find the cheapest groceries in the DC area.</p>
+      <p class="unseen">Find the cheapest groceries in the DC area.</p>
+      <!-- The DC flag: three stars, which choose the theme, over two bars -->
       <div class="themes" role="group" aria-label="Color theme">
         <button type="button" data-theme="matcha" title="Matcha" aria-label="Matcha theme"></button>
         <button type="button" data-theme="lavender" title="Lavender" aria-label="Lavender theme"></button>
         <button type="button" data-theme="dark" title="Dark" aria-label="Dark theme"></button>
       </div>
+      <canvas class="board" title="Psst: tap me" aria-hidden="true"></canvas>
+      <link data-trunk rel="inline" type="js" href="sign.js" />
       <script>
         showTheme(); // Marks the button for the theme that's showing.
         document.querySelector(".themes").addEventListener("click", ({ target }) => {
@@ -93,7 +96,13 @@
             <input type="search" aria-label="Search" placeholder="Search" autocomplete="off" />
           </form>
           <noscript>PricePal needs JavaScript and WebAssembly to run.</noscript>
-          <p role="status">Getting today's prices…</p>
+          <!-- The same words as in app.rs, so that nothing moves when the app is ready -->
+          <p>
+            Tap what you want to compare; the lowest known price for each at our dataset's DC area stores is
+            shown. After you're happy with your comparison set, see the receipt-style listing of the best store
+            or set of stores for what you chose!
+          </p>
+          <p role="status" class="unseen">Getting today's prices…</p>
           <ul class="shelf" aria-hidden="true">
             <li></li><li></li><li></li><li></li><li></li><li></li>
             <li></li><li></li><li></li><li></li><li></li><li></li>

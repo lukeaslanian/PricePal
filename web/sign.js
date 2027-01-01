@@ -1,0 +1,204 @@
+// The boards at the top: two rows of flaps that flip over to spell a message, as in old train stations.
+// The app calls sign() with what to show whenever the list changes. They're drawn on a canvas, since
+// moving this many elements at once would slow down the rest of the page.
+const sign = (() => {
+  const ROWS = 2;
+  const FLAPS = 20; // in a row
+  const FLIP = 110; // milliseconds
+  const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789$.";
+  const welcome = ["Cheapest groceries", "in the DC area"];
+  // For anyone who taps the boards
+  const asides = [
+    ["Stand on the right", "Shop on the left"],
+    ["Step back", "Fridge doors closing"],
+    ["Monumental savings", "No tickets needed"],
+    ["Taxation without", "Refrigeration"],
+    ["House of Carbs", "Now in aisle five"],
+    ["Mumbo sauce", "Sold separately"],
+    ["Panda approved", "Bamboo not included"],
+  ];
+
+  const board = document.querySelector(".board");
+  const pen = board.getContext("2d");
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  const flaps = Array.from({ length: ROWS * FLAPS }, () => ({ letter: " ", goal: " " }));
+  const sheet = document.createElement("canvas"); // Each letter on its flap, side by side
+  const ink = sheet.getContext("2d");
+  const places = new Map(); // where each letter is on the sheet
+  const PLACES = 48;
+  let look; // Sizes and colors. All sizes are in the screen's own pixels.
+
+  const place = (letter) => {
+    if (places.has(letter)) return places.get(letter);
+    if (places.size === PLACES) places.clear();
+    const { wide, half, line, color, wood } = look;
+    const left = places.size * wide;
+    const paint = (color, top, height) => {
+      ink.fillStyle = color;
+      ink.fillRect(left, top, wide, height);
+    };
+    const fade = (top, from, to) => {
+      const gradient = ink.createLinearGradient(0, top, 0, top + half);
+      gradient.addColorStop(0, from);
+      gradient.addColorStop(1, to);
+      paint(gradient, top, half);
+    };
+    ink.save();
+    ink.beginPath();
+    ink.roundRect(left, 0, wide, 2 * half, 1.5 * line);
+    ink.clip();
+    paint(wood, 0, 2 * half);
+    fade(0, "rgb(255 255 255 / 0.15)", "rgb(255 255 255 / 0)");
+    fade(half, "rgb(0 0 0 / 0.16)", "rgb(0 0 0 / 0)");
+    ink.fillStyle = color;
+    ink.fillText(letter, left + wide / 2, half + look.capitals / 2);
+    paint("rgb(0 0 0 / 0.45)", half - line / 2, line); // The gap between the two halves
+    ink.restore();
+    places.set(letter, left);
+    return left;
+  };
+
+  // Draws a flap that has fallen some of the way, from 0 to 1, to its next letter.
+  const draw = (flap, fallen) => {
+    const { half, line, frame } = look;
+    const { left, top, wide, letter, next } = flap;
+    const skip = (look.wide - wide) >> 1;
+    const part = (letter, lower, height) => {
+      const y = top + half - (lower ? 0 : height);
+      pen.drawImage(sheet, place(letter) + skip, lower ? half : 0, wide, half, left, y, wide, height);
+      return y;
+    };
+    pen.fillStyle = frame;
+    pen.fillRect(left, top, wide, 2 * half);
+    if (!fallen) {
+      part(letter, false, half);
+      part(letter, true, half);
+      return;
+    }
+    part(next, false, half);
+    part(letter, true, half);
+    const lean = Math.cos(Math.PI * fallen);
+    const height = Math.abs(lean) * half;
+    if (height < line) return;
+    const y = part(lean > 0 ? letter : next, lean < 0, height);
+    pen.fillStyle = `rgb(0 0 0 / ${0.4 - 0.4 * Math.abs(lean)})`;
+    pen.fillRect(left, y, wide, height);
+  };
+
+  const turn = (flap) => {
+    flap.next = flap.more-- > 0 ? LETTERS[Math.floor(Math.random() * LETTERS.length)] : flap.goal;
+  };
+  let asked = false;
+  const move = () => {
+    if (asked || !look) return;
+    asked = true;
+    requestAnimationFrame(frame);
+  };
+  const frame = (now) => {
+    asked = false;
+    for (const flap of flaps) {
+      if (flap.letter === flap.goal && !flap.next) continue;
+      if (still.matches) Object.assign(flap, { letter: flap.goal, next: undefined });
+      else if (!flap.next) turn(flap);
+      if (flap.next && now < flap.from) {
+        move();
+        continue;
+      }
+      while (flap.next && now >= flap.from + FLIP) {
+        flap.letter = flap.next;
+        flap.from += FLIP;
+        if (flap.letter === flap.goal) flap.next = undefined;
+        else turn(flap);
+      }
+      draw(flap, flap.next ? (now - flap.from) / FLIP : 0);
+      if (flap.next) move();
+    }
+  };
+
+  // Measures the board and draws all of it, at first and whenever its size or its colors change
+  const refresh = () => {
+    const { theme } = document.documentElement.dataset;
+    const kind = [theme, board.clientWidth, board.clientHeight, devicePixelRatio].join();
+    if (kind === look?.kind) return;
+    const style = getComputedStyle(board);
+    const line = Math.max(1, Math.round(devicePixelRatio)); // as thin as CSS's 1px
+    const width = (board.width = Math.round(board.clientWidth * devicePixelRatio));
+    const height = (board.height = Math.round(board.clientHeight * devicePixelRatio));
+    if (!width) return;
+    const row = (height - 3 * line) / (ROWS + 0.2); // with a fifth of a row between them, and a shadow
+    const pitch = (width - line) / FLAPS;
+    look = {
+      kind,
+      line,
+      wide: Math.ceil(pitch) - line,
+      half: Math.round(row / 2) - line,
+      color: style.color,
+      wood: style.getPropertyValue("--wood"),
+      frame: style.getPropertyValue("--wood-dark"),
+    };
+    Object.assign(sheet, { width: PLACES * look.wide, height: 2 * look.half }); // This empties it too.
+    places.clear();
+    const size = Math.min(parseFloat(style.fontSize) * devicePixelRatio, 0.84 * pitch); // A W fits.
+    Object.assign(ink, { font: `${style.fontWeight} ${size}px ${style.fontFamily}`, textAlign: "center" });
+    look.capitals = ink.measureText("H").actualBoundingBoxAscent;
+    for (let at = 0; at < ROWS; at++) {
+      const top = Math.round(at * 1.2 * row);
+      pen.save();
+      Object.assign(pen, { fillStyle: look.frame, shadowBlur: 2 * line, shadowOffsetY: line });
+      pen.shadowColor = `rgb(${style.getPropertyValue("--shade")} / 0.4)`;
+      pen.beginPath();
+      pen.roundRect(0, top, width, 2 * (look.half + line), 3 * line);
+      pen.fill();
+      pen.restore();
+      for (let along = 0; along < FLAPS; along++) {
+        const left = Math.round(along * pitch) + line;
+        const wide = Math.min(Math.round((along + 1) * pitch) - left, look.wide);
+        draw(Object.assign(flaps[at * FLAPS + along], { left, top: top + line, wide }), 0);
+      }
+    }
+    board.style.background = "none";
+    move();
+  };
+  const { font } = getComputedStyle(board);
+  document.fonts.load(font).finally(() => {
+    new ResizeObserver(refresh).observe(board); // This calls it at once too.
+    const watch = { attributeFilter: ["data-theme"] };
+    new MutationObserver(refresh).observe(document.documentElement, watch);
+  });
+
+  // A tab separates what goes on the left from what goes on the right. Without one, it's centered.
+  const fit = (line) => {
+    let [left, right] = line.toUpperCase().split("\t");
+    if (right === undefined) return left.padStart((FLAPS + left.length) / 2).padEnd(FLAPS);
+    const room = FLAPS - 1 - right.length;
+    if (left.length > room) left = left.split(",")[0];
+    // The last words of a product's name say the most.
+    while (left.length > room && left.includes(" ")) left = left.slice(left.indexOf(" ") + 1);
+    return left.slice(0, room).padEnd(room + 1) + right;
+  };
+  const show = (lines) => {
+    const letters = lines.map((line) => fit(line).slice(0, FLAPS)).join("");
+    flaps.forEach((flap, at) => {
+      flap.goal = letters[at];
+      flap.more = 2; // letters on the way
+      if (!flap.next) flap.from = performance.now() + 22 * (at % FLAPS);
+    });
+    move();
+  };
+
+  let message = ["Getting today's", "prices"];
+  let back;
+  let told = 0;
+  board.addEventListener("click", () => {
+    show(asides[told++ % asides.length]);
+    clearTimeout(back);
+    back = setTimeout(() => show(message), 5000);
+  });
+  show(message);
+  for (const flap of flaps) flap.letter = flap.goal; // Nothing to flip from yet
+  return (first, second) => {
+    clearTimeout(back);
+    message = first ? [first, second] : welcome;
+    show(message);
+  };
+})();
